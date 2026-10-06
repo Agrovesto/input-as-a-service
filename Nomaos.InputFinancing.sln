@@ -1,0 +1,47 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Shared", "Shared", "{AB2FEDF3-4D94-48FF-85F8-AC6141A6B0B8}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Agrovesto.Backend.Core", "Shared\Agrovesto.Backend.Core\Agrovesto.Backend.Core.csproj", "{EB1DEBAF-720E-434F-B389-3F41C453C457}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Agrovesto.Backend.Infrastructure", "Shared\Agrovesto.Backend.Infrastructure\Agrovesto.Backend.Infrastructure.csproj", "{C6BFCD7C-DBCD-4E09-BC7A-8A8102903699}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Agrovesto.Backend.API", "Shared\Agrovesto.Backend.API\Agrovesto.Backend.API.csproj", "{92C59A9A-D094-4E49-BB4E-D5A80341A41D}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Agrovesto.Backend.InputFinancing.API", "Agrovesto.Backend.InputFinancing.API\Agrovesto.Backend.InputFinancing.API.csproj", "{23E48C84-58F2-422C-810F-38E2598DC2A7}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{EB1DEBAF-720E-434F-B389-3F41C453C457}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{EB1DEBAF-720E-434F-B389-3F41C453C457}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{EB1DEBAF-720E-434F-B389-3F41C453C457}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{EB1DEBAF-720E-434F-B389-3F41C453C457}.Release|Any CPU.Build.0 = Release|Any CPU
+		{C6BFCD7C-DBCD-4E09-BC7A-8A8102903699}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{C6BFCD7C-DBCD-4E09-BC7A-8A8102903699}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{C6BFCD7C-DBCD-4E09-BC7A-8A8102903699}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{C6BFCD7C-DBCD-4E09-BC7A-8A8102903699}.Release|Any CPU.Build.0 = Release|Any CPU
+		{92C59A9A-D094-4E49-BB4E-D5A80341A41D}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{92C59A9A-D094-4E49-BB4E-D5A80341A41D}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{92C59A9A-D094-4E49-BB4E-D5A80341A41D}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{92C59A9A-D094-4E49-BB4E-D5A80341A41D}.Release|Any CPU.Build.0 = Release|Any CPU
+		{23E48C84-58F2-422C-810F-38E2598DC2A7}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{23E48C84-58F2-422C-810F-38E2598DC2A7}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{23E48C84-58F2-422C-810F-38E2598DC2A7}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{23E48C84-58F2-422C-810F-38E2598DC2A7}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{EB1DEBAF-720E-434F-B389-3F41C453C457} = {AB2FEDF3-4D94-48FF-85F8-AC6141A6B0B8}
+		{C6BFCD7C-DBCD-4E09-BC7A-8A8102903699} = {AB2FEDF3-4D94-48FF-85F8-AC6141A6B0B8}
+		{92C59A9A-D094-4E49-BB4E-D5A80341A41D} = {AB2FEDF3-4D94-48FF-85F8-AC6141A6B0B8}
+	EndGlobalSection
+EndGlobal
