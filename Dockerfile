@@ -92,14 +92,10 @@ WORKDIR /app
 ########################################
 # APPLICATION RUNTIME
 #
-# ASPNETCORE_URLS is intentionally NOT
-# hard-coded here.
-#
-# docker-compose.app.yml injects:
-#
-#   blue  -> http://+:5013
-#   green -> http://+:5014
-#
+# ECS and local containers use port 8080 by
+# default. The health probe follows ASPNETCORE_URLS
+# or ASPNETCORE_HTTP_PORTS for blue/green slots;
+# HEALTHCHECK_PORT can explicitly override it.
 ########################################
 ENV DOTNET_RUNNING_IN_CONTAINER=true \
     DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=false \
@@ -107,6 +103,7 @@ ENV DOTNET_RUNNING_IN_CONTAINER=true \
     DOTNET_GCConserveMemory=5 \
     DOTNET_GCHeapHardLimitPercent=75 \
     DOTNET_ThreadPool_UnfairSemaphoreSpinLimit=6 \
+    ASPNETCORE_HTTP_PORTS=8080 \
     ASPNETCORE_FORWARDEDHEADERS_ENABLED=true
 
 ########################################
@@ -121,22 +118,26 @@ RUN mkdir -p /app/logs \
  && chown -R $APP_UID:$APP_UID /app/logs
 
 ########################################
-# PORT
-#
-# No fixed EXPOSE is required because
-# blue and green use different ports.
-#
-# Compose publishes:
-#
-#   blue  -> 127.0.0.1:5013:5013
-#   green -> 127.0.0.1:5014:5014
-#
+# PORT AND LIVENESS PROBE
 ########################################
+EXPOSE 8080
+
 HEALTHCHECK --interval=30s \
   --timeout=5s \
-  --start-period=40s \
+  --start-period=60s \
   --retries=3 \
-  CMD curl --fail --silent http://127.0.0.1:5014/health/ready || exit 1
+  CMD port="$${ASPNETCORE_URLS:-}"; \
+      if [ -n "$$port" ]; then \
+        port="$${port%%;*}"; \
+        port="$${port##*:}"; \
+      else \
+        port="$${ASPNETCORE_HTTP_PORTS:-8080}"; \
+        port="$${port%%;*}"; \
+      fi; \
+      port="$${port%%/*}"; \
+      case "$$port" in *[!0-9]*|'') port=8080 ;; esac; \
+      port="$${HEALTHCHECK_PORT:-$$port}"; \
+      curl --fail --silent --max-time 4 "http://127.0.0.1:$$port/health/live" || exit 1
 ########################################
 # NON-ROOT
 ########################################
