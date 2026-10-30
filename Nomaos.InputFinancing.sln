@@ -13,6 +13,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Agrovesto.Backend.API", "Sh
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Agrovesto.Backend.InputFinancing.API", "Agrovesto.Backend.InputFinancing.API\Agrovesto.Backend.InputFinancing.API.csproj", "{23E48C84-58F2-422C-810F-38E2598DC2A7}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Agrovesto.Backend.InputFinancing.Tests", "tests\Agrovesto.Backend.InputFinancing.Tests\Agrovesto.Backend.InputFinancing.Tests.csproj", "{4F94BB39-0B67-44ED-8970-D72A0C958713}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -38,6 +40,10 @@ Global
 		{23E48C84-58F2-422C-810F-38E2598DC2A7}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{23E48C84-58F2-422C-810F-38E2598DC2A7}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{23E48C84-58F2-422C-810F-38E2598DC2A7}.Release|Any CPU.Build.0 = Release|Any CPU
+		{4F94BB39-0B67-44ED-8970-D72A0C958713}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{4F94BB39-0B67-44ED-8970-D72A0C958713}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{4F94BB39-0B67-44ED-8970-D72A0C958713}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{4F94BB39-0B67-44ED-8970-D72A0C958713}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
 		{EB1DEBAF-720E-434F-B389-3F41C453C457} = {AB2FEDF3-4D94-48FF-85F8-AC6141A6B0B8}
