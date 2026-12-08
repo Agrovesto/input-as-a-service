@@ -18,8 +18,8 @@ permissions:
 
 env:
   AWS_REGION: eu-west-1
-  ECR_REPOSITORY: agrovesto-dev-nomaos
-  APP_NAME: nomaos-api
+  ECR_REPOSITORY: agrovesto-dev-input
+  APP_NAME: input-api
   TARGET_ENV: dev
 
 defaults:
@@ -196,7 +196,7 @@ jobs:
           SCRIPT=$(cat <<EOF
           set -eu
           umask 077
-          DEPLOY_DIR=\$(mktemp -d /tmp/nomaos-deploy.XXXXXX)
+          DEPLOY_DIR=\$(mktemp -d /tmp/input-deploy.XXXXXX)
           trap 'rm -rf "\$DEPLOY_DIR"' EXIT
           echo '${TAR_B64}' | base64 -d | tar -C "\$DEPLOY_DIR" -xzf -
           cd "\$DEPLOY_DIR"

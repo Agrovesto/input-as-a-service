@@ -82,10 +82,10 @@ LABEL org.opencontainers.image.title="input-api" \
 # RUNTIME DEPENDENCIES
 ########################################
 RUN apt-get update \
- && apt-get install -y --no-install-recommends \
+&& apt-get install -y --no-install-recommends \
       curl \
       ca-certificates \
- && rm -rf /var/lib/apt/lists/*
+&& rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
@@ -115,7 +115,7 @@ COPY --from=build /app/publish/ .
 # LOG DIRECTORY
 ########################################
 RUN mkdir -p /app/logs \
- && chown -R $APP_UID:$APP_UID /app/logs
+&& chown -R $APP_UID:$APP_UID /app/logs
 
 ########################################
 # PORT AND LIVENESS PROBE
