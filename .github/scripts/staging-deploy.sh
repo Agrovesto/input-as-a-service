@@ -12,14 +12,14 @@ die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 : "${AWS_REGION:?AWS_REGION is required}"
 : "${COMMIT_SHA:=unknown}"
 
-[[ "$APP_NAME" == wallet-api ]] || die "this staging workflow only supports APP_NAME=wallet-api"
+[[ "$APP_NAME" == input-api ]] || die "this staging workflow only supports APP_NAME=input-api"
 case "$DEPLOY_MODE" in deploy|rollback) ;; *) die "DEPLOY_MODE must be deploy or rollback" ;; esac
 
-BLUE_PORT="${BLUE_PORT:5013}"
+BLUE_PORT="${BLUE_PORT:-5013}"
 GREEN_PORT="${GREEN_PORT:-5014}"
 [[ "$BLUE_PORT" == 5013 && "$GREEN_PORT" == 5014 ]] ||
-  die "wallet-api must use blue port 5013 and green port 5014"
-UPSTREAM_NAME=wallet_api
+  die "input-api must use blue port 5013 and green port 5014"
+UPSTREAM_NAME=input_api
 NOMAOS_STATE_DIR="${NOMAOS_STATE_DIR:-/opt/nomaos}"
 APP_ENV_FILE="$NOMAOS_STATE_DIR/env/$APP_NAME.env"
 APP_ENV_JSON="$NOMAOS_STATE_DIR/env/$APP_NAME.json"
@@ -36,7 +36,7 @@ ACTIVE_SLOT_FILE="$NOMAOS_STATE_DIR/state/$APP_NAME.active-slot"
 UPSTREAM_DIR="$NOMAOS_STATE_DIR/nginx/upstreams"
 UPSTREAM_FILE="$UPSTREAM_DIR/$UPSTREAM_NAME.conf"
 NGINX_CONTAINER="${NGINX_CONTAINER:-agrovesto-nginx}"
-EDGE_HEALTH_HOST="${EDGE_HEALTH_HOST:-dev-wallet-api.nomaos.com}"
+EDGE_HEALTH_HOST="${EDGE_HEALTH_HOST:-dev-input-api.nomaos.com}"
 EDGE_HEALTH_URL="http://127.0.0.1/health"
 READY_PATH="/health/ready"
 
@@ -214,7 +214,7 @@ docker inspect -f '{{.State.Status}}' "$NGINX_CONTAINER" 2>/dev/null | grep -qx 
 mkdir -p "$NOMAOS_STATE_DIR/state" "$NOMAOS_STATE_DIR/logs/$APP_NAME"
 
 # Ensure the map include exists before the first deployment so nginx can parse
-# the wallet-api vhost even when it has never received a release.
+# the input-api vhost even when it has never received a release.
 UPSTREAM_WRITTEN=false
 HAD_UPSTREAM=false
 UPSTREAM_BACKUP=""
@@ -223,8 +223,8 @@ if [[ -r "$UPSTREAM_FILE" ]]; then
 else
   write_upstream '127.0.0.1:1'
   UPSTREAM_WRITTEN=true
-  docker exec "$NGINX_CONTAINER" nginx -t || die "Nginx config failed with the wallet-api placeholder upstream"
-  docker exec "$NGINX_CONTAINER" nginx -s reload || die "could not load the wallet-api placeholder upstream"
+  docker exec "$NGINX_CONTAINER" nginx -t || die "Nginx config failed with the input-api placeholder upstream"
+  docker exec "$NGINX_CONTAINER" nginx -s reload || die "could not load the input-api placeholder upstream"
   UPSTREAM_WRITTEN=false
   HAD_UPSTREAM=true
 fi
