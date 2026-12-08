@@ -55,8 +55,8 @@ jobs:
       ECS_CLUSTER: ${{ vars.PROD_ECS_CLUSTER }}
       ECS_SERVICE: ${{ vars.PROD_ECS_SERVICE }}
       ECS_TASK_FAMILY: ${{ vars.PROD_ECS_TASK_FAMILY || 'input-financing-prod' }}
-      ECS_EXECUTION_ROLE_ARN: ${{ vars.PROD_ECS_EXECUTION_ROLE_ARN }}
-      ECS_TASK_ROLE_ARN: ${{ vars.PROD_ECS_TASK_ROLE_ARN }}
+      ECS_EXECUTION_ROLE_ARN: ${{ vars.ECS_EXECUTION_ROLE_ARN || vars.PROD_ECS_EXECUTION_ROLE_ARN }}
+      ECS_TASK_ROLE_ARN: ${{ vars.ECS_TASK_ROLE_ARN || vars.PROD_ECS_TASK_ROLE_ARN }}
       ECS_LOG_GROUP: ${{ vars.PROD_ECS_LOG_GROUP || '/ecs/input-financing-prod' }}
       VAULT_ADDR_SECRET_ARN: ${{ vars.PROD_VAULT_ADDR_SECRET_ARN }}
       VAULT_ROLE_ID_SECRET_ARN: ${{ vars.PROD_VAULT_ROLE_ID_SECRET_ARN }}
@@ -88,7 +88,7 @@ jobs:
               exit 1
             fi
           done
-          test -f deploy/ecs/task-definition.template.json
+          test -f .github/ecs/task-definition.template.json
 
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@8df5847569e6427dd6c4fb1cf565c83acfa8afa7 # v6.0.0
@@ -160,7 +160,7 @@ jobs:
                     | .logConfiguration.options["awslogs-region"] = $region
                     | .logConfiguration.options["awslogs-group"] = $logGroup
                   else . end)
-            ' deploy/ecs/task-definition.template.json > /tmp/input-financing-task-definition.json
+            ' .github/ecs/task-definition.template.json > /tmp/input-financing-task-definition.json
 
           if [[ -n "${OTEL_EXPORTER_OTLP_HEADERS_SECRET_ARN:-}" ]]; then
             jq --arg headersArn "$OTEL_EXPORTER_OTLP_HEADERS_SECRET_ARN" \

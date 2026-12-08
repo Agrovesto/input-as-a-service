@@ -95,12 +95,12 @@ public sealed record VaultConfigurationSettings(
             secretId);
     }
 
-    public static void AddTo(WebApplicationBuilder builder, string serviceName)
+    public static VaultConfigurationSettings AddTo(WebApplicationBuilder builder, string serviceName)
     {
         var settings = Resolve(builder.Configuration, builder.Environment.EnvironmentName, serviceName);
         if (!settings.Enabled)
         {
-            return;
+            return settings;
         }
 
         ((IConfigurationBuilder)builder.Configuration).AddVaultConfiguration(
@@ -111,6 +111,8 @@ public sealed record VaultConfigurationSettings(
                 reloadCheckIntervalSeconds: 60),
             settings.SecretPath,
             settings.MountPoint);
+
+        return settings;
     }
 
     private static string NormalizeEnvironment(string environmentName) => environmentName.ToLowerInvariant() switch

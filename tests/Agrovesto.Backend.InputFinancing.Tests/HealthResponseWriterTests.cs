@@ -48,4 +48,28 @@ public sealed class HealthResponseWriterTests
         Assert.True(root.GetProperty("uptimeSeconds").GetDouble() >= 0);
         Assert.Equal("database", root.GetProperty("checks")[0].GetProperty("name").GetString());
     }
+
+    [Fact]
+    public async Task WriteUptimeAsync_ReturnsAStandaloneUptimeResponse()
+    {
+        var services = new ServiceCollection()
+            .AddSingleton<TimeProvider>(TimeProvider.System)
+            .AddSingleton<ApplicationUptime>()
+            .BuildServiceProvider();
+        await using var serviceProvider = services;
+        var context = new DefaultHttpContext
+        {
+            RequestServices = serviceProvider
+        };
+        await using var responseBody = new MemoryStream();
+        context.Response.Body = responseBody;
+
+        await HealthResponseWriter.WriteUptimeAsync(context);
+
+        Assert.Equal("application/json; charset=utf-8", context.Response.ContentType);
+        responseBody.Position = 0;
+        using var document = await JsonDocument.ParseAsync(responseBody);
+        Assert.Equal("healthy", document.RootElement.GetProperty("status").GetString());
+        Assert.True(document.RootElement.GetProperty("uptimeSeconds").GetDouble() >= 0);
+    }
 }

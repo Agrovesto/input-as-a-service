@@ -1,16 +1,26 @@
-name: Staging - Deploy to EC2
+name: Staging - Deploy Input API to EC2
 
 on:
   push:
-    branches:
-      - staging
-
+    branches: [staging]
   workflow_dispatch:
-
+    inputs:
+      action:
+        description: Deploy an ECR image or roll back to the other healthy slot
+        type: choice
+        options:
+          - deploy
+          - rollback
+        default: deploy
+        required: true
+      image_tag:
+        description: ECR tag to deploy (used only for action=deploy)
+        type: string
+        default: dev-latest
+        required: false
 
 concurrency:
-  group: "staging-deploy"
-  # Deploys are never cancelled mid-flight.
+  group: staging-input-api
   cancel-in-progress: false
 
 permissions:
@@ -27,22 +37,41 @@ defaults:
     shell: bash
 
 jobs:
-
-  ##########################################################################
-  # Resolve the image already pushed to ECR by the dev workflow
-  ##########################################################################
-  resolve-image:
-    name: Resolve ECR Image
+  release:
+    name: Deploy or roll back Input API
     runs-on: ubuntu-latest
     environment: dev
-    timeout-minutes: 10
+    timeout-minutes: 30
     permissions:
-      id-token: write
       contents: read
-    outputs:
-      image: ${{ steps.resolve.outputs.image }}
-      tag: ${{ steps.resolve.outputs.deploy_tag }}
+      id-token: write
+
     steps:
+      - name: Checkout staging command
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Determine release action
+        id: mode
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REQUESTED_ACTION: ${{ inputs.action }}
+        run: |
+          if [[ "$EVENT_NAME" == workflow_dispatch && "$REQUESTED_ACTION" == rollback ]]; then
+            mode=rollback
+          else
+            mode=deploy
+          fi
+          echo "mode=${mode}" >> "$GITHUB_OUTPUT"
+
+      - name: Validate staging command
+        run: |
+          set -euo pipefail
+          test -f .github/scripts/staging-deploy.sh
+          bash -n .github/scripts/staging-deploy.sh
+
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@8df5847569e6427dd6c4fb1cf565c83acfa8afa7 # v6.0.0
         with:
@@ -51,143 +80,76 @@ jobs:
 
       - name: Login to Amazon ECR
         id: login-ecr
+        if: steps.mode.outputs.mode == 'deploy'
         uses: aws-actions/amazon-ecr-login@f2e9fc6c2b355c1890b65e6f6f0e2ac3e6e22f78 # v2.1.2
 
-      - name: Resolve image by digest
-        id: resolve
-        run: |
-          REGISTRY="${{ steps.login-ecr.outputs.registry }}"
-          IMAGE="${REGISTRY}/${ECR_REPOSITORY}"
-
-          # Deploy the image published by the dev workflow.         
-          # SOURCE_TAG="${{ inputs.image_tag }}"
-          # SOURCE_TAG="${SOURCE_TAG:-dev-latest}"
-            SOURCE_TAG="dev-latest"
-
-          echo "Looking up ${IMAGE}:${SOURCE_TAG} ..."
-
-          DIGEST=$(aws ecr describe-images \
-            --repository-name "$ECR_REPOSITORY" \
-            --image-ids imageTag="$SOURCE_TAG" \
-            --query 'imageDetails[0].imageDigest' --output text 2>/dev/null || echo "")
-
-          if [ -z "$DIGEST" ] || [ "$DIGEST" = "None" ]; then
-            echo "::error::Image ${IMAGE}:${SOURCE_TAG} not found in ECR. Dev workflow must push it first."
-            exit 1
-          fi
-
-          # Prefer the immutable short-sha tag on this digest (not a moving alias).
-          CONCRETE_TAG=$(aws ecr describe-images \
-            --repository-name "$ECR_REPOSITORY" \
-            --image-ids imageDigest="$DIGEST" \
-            --query 'imageDetails[0].imageTags' --output json \
-            | jq -r '.[] | select(. != "dev-latest" and . != "staging-latest" and . != "prod-latest") | .' \
-            | head -n1)
-
-          DEPLOY_TAG="${CONCRETE_TAG:-$SOURCE_TAG}"
-
-          # Re-tag digest as staging-latest (idempotent).
-          MANIFEST=$(aws ecr batch-get-image \
-            --repository-name "$ECR_REPOSITORY" \
-            --image-ids imageDigest="$DIGEST" \
-            --query 'images[0].imageManifest' --output text)
-
-          aws ecr put-image \
-            --repository-name "$ECR_REPOSITORY" \
-            --image-tag "staging-latest" \
-            --image-manifest "$MANIFEST" >/dev/null 2>&1 || \
-            echo "staging-latest already points to this digest."
-
-          {
-            echo "image=${IMAGE}"
-            echo "deploy_tag=${DEPLOY_TAG}"
-          } >> "$GITHUB_OUTPUT"
-
-          {
-            echo "## 🔎 Image Resolved from ECR"
-            echo ""
-            echo "| Field | Value |"
-            echo "|-------|-------|"
-            echo "| Image | \`${IMAGE}\` |"
-            echo "| Source tag | \`${SOURCE_TAG}\` |"
-            echo "| Deploy tag | \`${DEPLOY_TAG}\` |"
-            echo "| Digest | \`${DIGEST}\` |"
-            echo "| Alias | \`staging-latest\` |"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  ##########################################################################
-  # DEPLOY via SSM (full deploy/ kit)
-  # Packs deploy/{compose,env,nginx,scripts} so deploy.sh can use:
-  #   lib.sh, migrate-data.sh, rollback.sh, status.sh,
-  #   bootstrap.sh, cutover-from-systemd.sh, Makefile, etc.
-  # Waits for the command to finish and fails the job if it fails.
-  ##########################################################################
-  deploy:
-    name: Deploy via Blue/Green
-    needs: resolve-image
-    runs-on: ubuntu-latest
-    environment: dev
-    timeout-minutes: 30
-    permissions:
-      id-token: write
-      contents: read
-
-    steps:
-      - name: Checkout deploy kit
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
-        with:
-          # Full deploy tree — required by the factored scripts:
-          #   deploy/compose/
-          #   deploy/env/
-          #   deploy/nginx/
-          #   deploy/scripts/bootstrap.sh
-          #   deploy/scripts/cutover-from-systemd.sh
-          #   deploy/scripts/deploy.sh          ← entrypoint
-          #   deploy/scripts/lib.sh             ← shared helpers
-          #   deploy/scripts/migrate-data.sh
-          #   deploy/scripts/rollback.sh
-          #   deploy/scripts/status.sh
-          #   deploy/Makefile
-          #   deploy/README.md
-          sparse-checkout: deploy
-
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@8df5847569e6427dd6c4fb1cf565c83acfa8afa7 # v6.0.0
-        with:
-          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
-
-      - name: Resolve target instance
-        id: instance
-        run: |
-          IDS=$(aws ec2 describe-instances \
-            --filters "Name=tag:Name,Values=agrovesto-dev-os-apps" \
-                      "Name=instance-state-name,Values=running" \
-            --query "Reservations[].Instances[].InstanceId" --output text)
-          COUNT=$(echo "$IDS" | wc -w)
-          if [ "$COUNT" -ne 1 ]; then
-            echo "::error::Expected exactly 1 running instance tagged ${APP_NAME}-${TARGET_ENV}, found ${COUNT}"
-            exit 1
-          fi
-          echo "id=${IDS}" >> "$GITHUB_OUTPUT"
-
-      - name: Verify deploy kit is present
+      - name: Resolve immutable ECR image
+        id: image
+        if: steps.mode.outputs.mode == 'deploy'
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          SOURCE_TAG: ${{ inputs.image_tag || 'dev-latest' }}
         run: |
           set -euo pipefail
-          echo "Deploy kit contents:"
-          find deploy -type f | sort
-          test -f deploy/scripts/deploy.sh
-          test -f deploy/scripts/lib.sh
-          test -f deploy/scripts/migrate-data.sh
-          test -f deploy/scripts/rollback.sh
-          test -f deploy/scripts/status.sh
-          test -f deploy/scripts/bootstrap.sh
-          test -f deploy/scripts/cutover-from-systemd.sh
+          image="${REGISTRY}/${ECR_REPOSITORY}"
+          digest=$(aws ecr describe-images \
+            --repository-name "$ECR_REPOSITORY" \
+            --image-ids "imageTag=${SOURCE_TAG}" \
+            --query 'imageDetails[0].imageDigest' \
+            --output text)
+          if [[ -z "$digest" || "$digest" == None ]]; then
+            echo "::error::ECR image tag '${SOURCE_TAG}' was not found in ${ECR_REPOSITORY}."
+            exit 1
+          fi
 
-      - name: Deploy via SSM (blue/green)
+          tags=$(aws ecr describe-images \
+            --repository-name "$ECR_REPOSITORY" \
+            --image-ids "imageDigest=${digest}" \
+            --query 'imageDetails[0].imageTags' \
+            --output json)
+          immutable_tag=$(jq -r '[.[]? | select(test("^[0-9a-f]{12}$"))] | sort | last // empty' <<< "$tags")
+          deploy_tag="${immutable_tag:-$SOURCE_TAG}"
+          deploy_image="${image}@${digest}"
+
+          {
+            echo "image=${deploy_image}"
+            echo "tag=${deploy_tag}"
+            echo "digest=${digest}"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "## Staging image resolved from ECR"
+            echo ""
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| Source tag | ${SOURCE_TAG} |"
+            echo "| Immutable tag | ${deploy_tag} |"
+            echo "| Image digest | ${digest} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Resolve target EC2 instance
+        id: instance
+        run: |
+          set -euo pipefail
+          ids=$(aws ec2 describe-instances \
+            --filters "Name=tag:Name,Values=agrovesto-dev-os-apps" \
+                      "Name=instance-state-name,Values=running" \
+            --query 'Reservations[].Instances[].InstanceId' \
+            --output text)
+          count=$(wc -w <<< "$ids")
+          if [[ "$count" -ne 1 ]]; then
+            echo "::error::Expected one running EC2 instance tagged agrovesto-dev-os-apps; found ${count}."
+            exit 1
+          fi
+          echo "id=${ids}" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy or roll back through SSM
+        id: ssm
         env:
-          IMAGE: ${{ needs.resolve-image.outputs.image }}:${{ needs.resolve-image.outputs.tag }}
           INSTANCE_ID: ${{ steps.instance.outputs.id }}
+          DEPLOY_MODE: ${{ steps.mode.outputs.mode }}
+          DEPLOY_IMAGE: ${{ steps.image.outputs.image }}
+          DEPLOY_TAG: ${{ steps.image.outputs.tag }}
+          COMMIT_SHA: ${{ steps.image.outputs.tag || github.sha }}
         run: |
           if [ "$TARGET_ENV" = "prod" ]; then ASPNET_ENV=Production; else ASPNET_ENV=Staging; fi
 
@@ -226,55 +188,68 @@ jobs:
           CMD_ID=$(aws ssm send-command \
             --instance-ids "$INSTANCE_ID" \
             --document-name AWS-RunShellScript \
-            --comment "deploy ${IMAGE##*:}" \
-            --timeout-seconds 600 \
-            --parameters "$PARAMS" \
-            --query Command.CommandId --output text)
-          echo "SSM command: $CMD_ID"
+            --comment "$comment" \
+            --timeout-seconds 900 \
+            --parameters "$parameters" \
+            --query Command.CommandId \
+            --output text)
+          echo "SSM command: ${command_id}"
 
-          STATUS=Pending
-          for _ in $(seq 1 120); do
-            STATUS=$(aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$INSTANCE_ID" \
-              --query Status --output text 2>/dev/null || echo Pending)
-            case "$STATUS" in Pending|InProgress|Delayed) sleep 5 ;; *) break ;; esac
+          status=Pending
+          for _ in $(seq 1 180); do
+            status=$(aws ssm get-command-invocation \
+              --command-id "$command_id" \
+              --instance-id "$INSTANCE_ID" \
+              --query Status \
+              --output text 2>/dev/null || echo Pending)
+            case "$status" in
+              Pending|InProgress|Delayed) sleep 5 ;;
+              *) break ;;
+            esac
           done
 
-          aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$INSTANCE_ID" \
-            --query '[StandardOutputContent, StandardErrorContent]' --output text || true
-
-          if [ "$STATUS" != "Success" ]; then
-            echo "::error::Deployment ${STATUS} on ${INSTANCE_ID}"
+          aws ssm get-command-invocation \
+            --command-id "$command_id" \
+            --instance-id "$INSTANCE_ID" \
+            --query '[StandardOutputContent, StandardErrorContent]' \
+            --output text || true
+          if [[ "$status" != Success ]]; then
+            echo "::error::SSM ${DEPLOY_MODE} command ended with status ${status}."
             exit 1
           fi
 
-      # Optional external check. Set HEALTH_URL as an environment variable
-      # (per environment) to enable it.
-      - name: External health check
+      - name: External staging health check
         if: vars.HEALTH_URL != ''
         env:
           HEALTH_URL: ${{ vars.HEALTH_URL }}
         run: |
+          set -euo pipefail
           for _ in $(seq 1 30); do
-            if curl -fsS --max-time 5 "$HEALTH_URL" >/dev/null; then
-              echo "Healthy: ${{ needs.resolve-image.outputs.tag }}"
+            if curl --fail --silent --show-error --max-time 5 "$HEALTH_URL" >/dev/null; then
+              echo "External health check passed: ${HEALTH_URL}"
               exit 0
             fi
             sleep 5
           done
-          echo "::error::Health check failed: $HEALTH_URL"
+          echo "::error::External health check failed: ${HEALTH_URL}"
           exit 1
 
-      - name: Deploy summary
+      - name: Release summary
         if: always()
+        env:
+          DEPLOY_MODE: ${{ steps.mode.outputs.mode }}
+          DEPLOY_IMAGE: ${{ steps.image.outputs.image }}
+          DEPLOY_TAG: ${{ steps.image.outputs.tag }}
+          INSTANCE_ID: ${{ steps.instance.outputs.id }}
         run: |
           {
-            echo "## 🚀 Staging Deployment"
+            echo "## Input API staging ${DEPLOY_MODE:-release}"
             echo ""
-            echo "| Field | Value |"
-            echo "|-------|-------|"
-            echo "| Environment | \`${TARGET_ENV}\` |"
-            echo "| Instance | \`${{ steps.instance.outputs.id }}\` |"
-            echo "| Image | \`${{ needs.resolve-image.outputs.image }}:${{ needs.resolve-image.outputs.tag }}\` |"
-            echo "| Entrypoint | \`deploy/scripts/deploy.sh\` |"
-            echo "| Kit | compose, env, nginx, lib, migrate-data, rollback, status, bootstrap, cutover |"
+            echo "| Item | Value |"
+            echo "|---|---|"
+            echo "| App | ${APP_NAME} |"
+            echo "| Blue/green ports | ${BLUE_PORT} / ${GREEN_PORT} |"
+            echo "| EC2 instance | ${INSTANCE_ID:-not-resolved} |"
+            echo "| Image | ${DEPLOY_IMAGE:-previous healthy slot} |"
+            echo "| ECR tag | ${DEPLOY_TAG:-not-applicable} |"
           } >> "$GITHUB_STEP_SUMMARY"
