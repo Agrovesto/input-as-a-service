@@ -90,3 +90,13 @@ pipeline_stages:
 ```
 
 Prometheus must be able to reach the task on port `8080` at path `/metrics`; the ECS service security group should allow that only from the Prometheus/collector network.
+
+## Staging EC2 blue/green release
+
+The staging workflow is `.github/workflows/staging.yml`. It deploys the `input-api` image from the `agrovesto-dev-input` ECR repository to the running EC2 instance tagged `Name=agrovesto-dev-os-apps`. Blue and green listen on ports 5013 and 5014. The workflow uses SSM to run `.github/scripts/staging-deploy.sh`; the candidate must pass container and readiness checks before Nginx switches traffic, and the previous slot stays running after a successful cutover.
+
+The EC2 host must be an SSM managed instance with ECR pull access, Docker networks `nomaos_edge` and `nomaos_data`, and a running `agrovesto-nginx` container. Provide the app's runtime configuration at `/opt/nomaos/env/input-api.env` or `/opt/nomaos/env/input-api.json`; it must include non-empty `VAULT_ADDR`, `VAULT_ROLE_ID`, `VAULT_SECRET_ID`, `VAULT_SECRET_PATH`, and `DB_CONNECTION_STRING` values.
+
+In the GitHub Environment named `dev`, configure the `AWS_DEPLOY_ROLE_ARN` secret for GitHub Actions OIDC and, optionally, the `HEALTH_URL` variable for an external post-cutover health check. When `HEALTH_URL` is unset, the external check and workflow-level automatic rollback are skipped.
+
+For a normal deploy, if the SSM deployment succeeds but the configured external health check fails, the workflow sends a second SSM command to switch traffic back to the previous healthy slot. It does not issue this automatic rollback for manual rollback runs or failed SSM deploys. The workflow remains failed to make the unhealthy release visible, and the summary reports the rollback step's outcome. A manual rollback is available through `workflow_dispatch` and requires the other slot to still be present and healthy.
