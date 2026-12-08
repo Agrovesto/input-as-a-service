@@ -1,5 +1,6 @@
-﻿using Agrovesto.Backend.API.Extensions;
+using Agrovesto.Backend.API.Extensions;
 using Agrovesto.Backend.API.HealthChecks;
+using Agrovesto.Backend.API.Hosting;
 using Agrovesto.Backend.Core.Interfaces.Services;
 using Agrovesto.Backend.Core.Models.Common;
 using Agrovesto.Backend.Infrastructure;
@@ -10,9 +11,11 @@ using Agrovesto.Backend.Infrastructure.ExternalServices.BGService;
 using Agrovesto.Backend.Infrastructure.Logic.Repositories.V2;
 using Agrovesto.Backend.Infrastructure.Logic.Services;
 using Agrovesto.Backend.Infrastructure.Utilities;
-using Amazon;
+using Amazon.Extensions.NETCore.Setup;
 using Amazon.Rekognition;
 using Amazon.S3;
+using Amazon.SimpleEmail;
+using Amazon.SimpleNotificationService;
 using AWS.Logger;
 using AWS.Logger.AspNetCore;
 using AWS.Logger.SeriLog;
@@ -155,9 +158,12 @@ builder.Services.AddIdentity<User, Role>(opt =>
 .AddDefaultTokenProviders();
 builder.Services.AddAppServices(builder.Configuration);
 
-builder.Services.AddDefaultAWSOptions(builder.Configuration.GetAWSOptions());
+builder.Services.AddDefaultAWSOptions(AwsRoleBasedOptions.FromConfiguration(builder.Configuration));
 builder.Services.AddAWSService<IAmazonS3>();
 builder.Services.AddAWSService<IAmazonRekognition>();
+builder.Services.AddAWSService<IAmazonSimpleEmailService>();
+builder.Services.AddAWSService<IAmazonSimpleNotificationService>();
+builder.Services.AddSingleton<S3BucketHealthCheck>();
 
 builder.Services.Configure<FormOptions>(options =>
 {
@@ -276,14 +282,8 @@ builder.Services.AddHealthChecks()
         failureStatus: HealthStatus.Degraded,
         tags: new[] { "external" },
         timeout: TimeSpan.FromSeconds(5))
-    .AddS3(
-        options =>
-        {
-            options.BucketName = builder.Configuration["AWS:BucketName"];
-            options.AccessKey = builder.Configuration["AWS:AccessKey"];
-            options.SecretKey = builder.Configuration["AWS:SecretKey"];
-        },
-        name: "AWS S3",
+    .AddCheck<S3BucketHealthCheck>(
+        "AWS S3",
         failureStatus: HealthStatus.Degraded,
         tags: new[] { "external", "storage" },
         timeout: TimeSpan.FromSeconds(5))

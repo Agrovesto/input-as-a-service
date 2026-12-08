@@ -1,5 +1,6 @@
 using Agrovesto.Backend.API.Controllers;
 using Agrovesto.Backend.API.Extensions;
+using Agrovesto.Backend.API.HealthChecks;
 using Agrovesto.Backend.Core.Interfaces.Services;
 using Agrovesto.Backend.Infrastructure;
 using Agrovesto.Backend.Infrastructure.DB;
@@ -7,9 +8,13 @@ using Agrovesto.Backend.Infrastructure.Entities.Common;
 using Agrovesto.Backend.Infrastructure.ExternalServices.Outbox;
 using Agrovesto.Backend.Infrastructure.Logic.Services;
 using Amazon.Extensions.NETCore.Setup;
+using Amazon.Rekognition;
+using Amazon.S3;
+using Amazon.SimpleEmail;
 using Amazon.SimpleNotificationService;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc.ApplicationParts;
 using Microsoft.AspNetCore.Mvc.ApplicationModels;
@@ -44,7 +49,10 @@ public static class NomaosMicroserviceHost
 
         var builder = WebApplication.CreateBuilder(args);
         builder.Configuration.AddEnvironmentVariables(prefix: "NOMAOS_");
-        VaultConfigurationSettings.AddTo(builder, serviceName);
+        var vaultSettings = VaultConfigurationSettings.AddTo(builder, serviceName);
+        builder.Services.AddSingleton(new VaultEndpointHealthCheckOptions(
+            vaultSettings.Enabled,
+            vaultSettings.Address));
 
         var redisConnectionString = builder.Configuration["Redis:ConnectionString"];
         if (!string.IsNullOrWhiteSpace(redisConnectionString))
@@ -133,24 +141,56 @@ public static class NomaosMicroserviceHost
             .Enrich.With(new ActivityTraceEnricher())
             .WriteTo.Console(new JsonFormatter(renderMessage: true)));
         builder.Services.RemoveAll<IHostedService>();
-        builder.Services.Configure<OutboxOptions>(options => options.Source = serviceName);
-        builder.Services.AddDefaultAWSOptions(builder.Configuration.GetAWSOptions());
+        builder.Services.Configure<OutboxOptions>(builder.Configuration.GetSection("Outbox"));
+        builder.Services.PostConfigure<OutboxOptions>(options => options.Source = serviceName);
+        builder.Services.AddDefaultAWSOptions(AwsRoleBasedOptions.FromConfiguration(builder.Configuration));
+        builder.Services.AddAWSService<IAmazonS3>();
+        builder.Services.AddAWSService<IAmazonRekognition>();
+        builder.Services.AddAWSService<IAmazonSimpleEmailService>();
         builder.Services.AddAWSService<IAmazonSimpleNotificationService>();
         builder.Services.AddHostedService<SnsOutboxDispatcher>();
-        builder.Services.AddHttpClient();
+        builder.Services.AddHttpClient("health", client =>
+        {
+            client.Timeout = TimeSpan.FromSeconds(5);
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("Agrovesto-HealthCheck/1.0");
+        });
         builder.Services.AddSingleton<ApplicationUptime>();
+        builder.Services.AddSingleton<DistributedCacheHealthCheck>();
+        builder.Services.AddSingleton<VaultEndpointHealthCheck>();
+        builder.Services.AddSingleton<SnsTopicHealthCheck>();
 
+        var cacheHealthCheckName = string.IsNullOrWhiteSpace(redisConnectionString)
+            ? "distributed-cache"
+            : "redis";
         builder.Services.AddHealthChecks()
             .AddDbContextCheck<DataContext>(
                 "database",
                 failureStatus: HealthStatus.Unhealthy,
-                tags: ["ready", "critical", "database"]);
+                tags: ["ready", "critical", "database"])
+            .AddCheck<DistributedCacheHealthCheck>(
+                cacheHealthCheckName,
+                failureStatus: HealthStatus.Unhealthy,
+                tags: ["ready", "critical", "cache"],
+                timeout: TimeSpan.FromSeconds(5))
+            .AddCheck<VaultEndpointHealthCheck>(
+                "vault",
+                failureStatus: HealthStatus.Unhealthy,
+                tags: ["ready", "critical", "vault"],
+                timeout: TimeSpan.FromSeconds(5))
+            .AddCheck<SnsTopicHealthCheck>(
+                "sns",
+                failureStatus: HealthStatus.Unhealthy,
+                tags: ["ready", "critical", "messaging"],
+                timeout: TimeSpan.FromSeconds(5));
 
         var serviceVersion = Assembly.GetEntryAssembly()?.GetName().Version?.ToString() ?? "unknown";
         builder.Services.AddOpenTelemetry()
-            .ConfigureResource(resource => resource.AddService(
-                serviceName: serviceName,
-                serviceVersion: serviceVersion))
+            .ConfigureResource(resource => resource
+                .AddService(serviceName: serviceName, serviceVersion: serviceVersion)
+                .AddAttributes(new Dictionary<string, object>
+                {
+                    ["deployment.environment.name"] = builder.Environment.EnvironmentName
+                }))
             .WithTracing(tracing => tracing
                 .AddAspNetCoreInstrumentation()
                 .AddHttpClientInstrumentation()
@@ -229,23 +269,14 @@ public static class NomaosMicroserviceHost
         app.UseAuthentication();
         app.UseAuthorization();
 
-        var healthOptions = new HealthCheckOptions
-        {
-            ResponseWriter = HealthResponseWriter.WriteAsync
-        };
-        app.MapHealthChecks("/health/live", new HealthCheckOptions
-        {
-            // Liveness answers only whether the process can answer HTTP requests; it deliberately
-            // does not depend on SQL, Vault refreshes, or any other external service.
-            Predicate = _ => false,
-            ResponseWriter = HealthResponseWriter.WriteAsync
-        }).AllowAnonymous();
-        app.MapHealthChecks("/health/ready", new HealthCheckOptions
-        {
-            Predicate = check => check.Tags.Contains("ready"),
-            ResponseWriter = HealthResponseWriter.WriteAsync
-        }).AllowAnonymous();
-        app.MapHealthChecks("/health", healthOptions).AllowAnonymous();
+        // Liveness only answers whether this process can serve HTTP; readiness includes every
+        // critical dependency registered above. The aggregate endpoint reports all checks.
+        app.MapHealthChecks("/health/live", CreateHealthCheckOptions(_ => false)).AllowAnonymous();
+        app.MapHealthChecks(
+            "/health/ready",
+            CreateHealthCheckOptions(check => check.Tags.Contains("ready"))).AllowAnonymous();
+        app.MapHealthChecks("/health", CreateHealthCheckOptions()).AllowAnonymous();
+        app.MapGet("/health/uptime", HealthResponseWriter.WriteUptimeAsync).AllowAnonymous();
         app.MapPrometheusScrapingEndpoint("/metrics").AllowAnonymous();
 
         app.MapGet("/", () => Results.Ok(new { service = serviceName, status = "healthy" }))
@@ -253,6 +284,25 @@ public static class NomaosMicroserviceHost
         app.MapControllers();
 
         return app;
+    }
+
+    private static HealthCheckOptions CreateHealthCheckOptions(
+        Func<HealthCheckRegistration, bool>? predicate = null)
+    {
+        var options = new HealthCheckOptions
+        {
+            ResponseWriter = HealthResponseWriter.WriteAsync
+        };
+
+        if (predicate is not null)
+        {
+            options.Predicate = predicate;
+        }
+
+        options.ResultStatusCodes[HealthStatus.Healthy] = StatusCodes.Status200OK;
+        options.ResultStatusCodes[HealthStatus.Degraded] = StatusCodes.Status200OK;
+        options.ResultStatusCodes[HealthStatus.Unhealthy] = StatusCodes.Status503ServiceUnavailable;
+        return options;
     }
 
     private sealed class AllowedControllerFeatureProvider(

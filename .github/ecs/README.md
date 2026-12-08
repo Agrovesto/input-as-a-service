@@ -12,8 +12,8 @@ Create a protected GitHub Environment named `production`. The workflow uses AWS 
 | `PROD_ECS_CLUSTER` | Target ECS cluster |
 | `PROD_ECS_SERVICE` | Target ECS service |
 | `PROD_ECS_TASK_FAMILY` | Task definition family; defaults to `input-financing-prod` |
-| `PROD_ECS_EXECUTION_ROLE_ARN` | ECS execution role (image pull, CloudWatch logs, and task secret retrieval) |
-| `PROD_ECS_TASK_ROLE_ARN` | Application task role (AWS API access at runtime) |
+| `ECS_EXECUTION_ROLE_ARN` | Environment-scoped ECS execution role (image pull, CloudWatch logs, and task secret retrieval) |
+| `ECS_TASK_ROLE_ARN` | Environment-scoped application task role (AWS API access at runtime) |
 | `PROD_ECS_LOG_GROUP` | CloudWatch log group; defaults to `/ecs/input-financing-prod` |
 | `PROD_VAULT_ADDR_SECRET_ARN` | Secrets Manager ARN supplying `VAULT_ADDR` to the task |
 | `PROD_VAULT_ROLE_ID_SECRET_ARN` | Secrets Manager ARN supplying the Vault AppRole role ID |
@@ -23,9 +23,13 @@ Create a protected GitHub Environment named `production`. The workflow uses AWS 
 | `PROD_OTEL_TRACE_SAMPLING_RATIO` | Optional; defaults to `0.1` |
 | `PROD_OTEL_EXPORTER_OTLP_HEADERS_SECRET_ARN` | Optional Secrets Manager ARN for OTLP exporter headers (secret value uses `key=value` pairs separated by commas) |
 
-Add the GitHub Environment secret `AWS_DEPLOY_ROLE_ARN` for the GitHub Actions OIDC role. Do not put role credentials, Vault AppRole values, or OTLP authorization tokens in the repository or in workflow variables. The GitHub deploy role needs ECR push permissions, ECS task-definition registration and service-update permissions, and `iam:PassRole` for the task and execution roles. The ECS execution role needs access to the configured Secrets Manager secrets (and `kms:Decrypt` if customer-managed KMS keys are used). The application task role must also allow runtime AWS calls, including `sns:Publish` to the configured `Outbox:TopicArn`.
+Set `ECS_EXECUTION_ROLE_ARN` and `ECS_TASK_ROLE_ARN` as variables in the GitHub Environment that deploys the service. The production workflow uses these generic names, with the existing `PROD_ECS_EXECUTION_ROLE_ARN` and `PROD_ECS_TASK_ROLE_ARN` names retained as production fallbacks. This keeps role selection environment-scoped; an ECS dev workflow can use the same variable names with dev ARNs. The current ECS workflow/template remains production-specific for its other settings.
 
-The task definition template is `deploy/ecs/task-definition.template.json`. It defaults to Fargate, 0.5 vCPU / 1 GiB, and container port 8080. Adjust these resource values to match production requirements.
+The current dev/staging deployment runs on EC2 rather than ECS. There, the application gets its runtime AWS credentials from the EC2 instance profile; attach a separate dev application role to that instance. Do not use the GitHub Actions `AWS_DEPLOY_ROLE_ARN` as the application's runtime role: that OIDC role is only for deployment operations. The app's AWS SDK credential chain automatically uses the runtime role supplied by ECS or EC2.
+
+Add the GitHub Environment secret `AWS_DEPLOY_ROLE_ARN` for the GitHub Actions OIDC role. Do not put role credentials, Vault AppRole values, or OTLP authorization tokens in the repository or in workflow variables. The GitHub deploy role needs ECR push permissions, ECS task-definition registration and service-update permissions, and `iam:PassRole` for the task and execution roles. The ECS execution role needs access to the configured Secrets Manager secrets (and `kms:Decrypt` if customer-managed KMS keys are used). The application task role must allow the runtime AWS calls for the resources used by the service, including `sns:Publish` to the configured `Outbox:TopicArn`.
+
+The task definition template is `.github/ecs/task-definition.template.json`. It defaults to Fargate, 0.5 vCPU / 1 GiB, and container port 8080. Adjust these resource values to match production requirements.
 
 ## Vault
 

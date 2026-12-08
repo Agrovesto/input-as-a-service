@@ -6,6 +6,22 @@ namespace Agrovesto.Backend.API.Hosting;
 
 public static class HealthResponseWriter
 {
+    public static async Task WriteUptimeAsync(HttpContext context)
+    {
+        context.Response.ContentType = "application/json; charset=utf-8";
+        var uptime = context.RequestServices.GetRequiredService<ApplicationUptime>();
+        var response = new
+        {
+            status = "healthy",
+            uptimeSeconds = Math.Round(uptime.UptimeSeconds, 3)
+        };
+
+        await JsonSerializer.SerializeAsync(
+            context.Response.Body,
+            response,
+            cancellationToken: context.RequestAborted);
+    }
+
     public static async Task WriteAsync(HttpContext context, HealthReport report)
     {
         context.Response.ContentType = "application/json; charset=utf-8";
