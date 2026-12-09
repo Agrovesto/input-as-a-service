@@ -331,6 +331,7 @@ jobs:
   # (No deploy here — dev workflow pulls and deploys)
   # =========================================================================
   build-and-push:
+    needs: sonarqube-sast
     name: 🚀 Build & Push to ECR (dev account)
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev'
     runs-on: ubuntu-latest
