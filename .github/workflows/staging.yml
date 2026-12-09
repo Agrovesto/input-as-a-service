@@ -1,23 +1,10 @@
+
 name: Staging - Deploy Input API to EC2
 
 on:
   push:
     branches: [staging]
   workflow_dispatch:
-    inputs:
-      action:
-        description: Deploy an ECR image or roll back to the other healthy slot
-        type: choice
-        options:
-          - deploy
-          - rollback
-        default: deploy
-        required: true
-      image_tag:
-        description: ECR tag to deploy (used only for action=deploy)
-        type: string
-        default: dev-latest
-        required: false
 
 concurrency:
   group: staging-input-api
@@ -59,20 +46,37 @@ jobs:
         id: mode
         env:
           EVENT_NAME: ${{ github.event_name }}
-          REQUESTED_ACTION: ${{ inputs.action }}
+          REQUESTED_ACTION: ${{ vars.STAGING_INPUT_API_ACTION }}
         run: |
-          if [[ "$EVENT_NAME" == workflow_dispatch && "$REQUESTED_ACTION" == rollback ]]; then
-            mode=rollback
+          set -euo pipefail
+
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            case "$REQUESTED_ACTION" in
+              ""|deploy)
+                mode=deploy
+                ;;
+              rollback)
+                mode=rollback
+                ;;
+              *)
+                echo "::error::Invalid STAGING_INPUT_API_ACTION. Use deploy or rollback."
+                exit 1
+                ;;
+            esac
           else
             mode=deploy
           fi
+
           echo "mode=${mode}" >> "$GITHUB_OUTPUT"
+          echo "Release action: ${mode}"
 
       - name: Validate staging commands
         run: |
           set -euo pipefail
+
           test -f .github/scripts/staging-deploy.sh
           test -f .github/scripts/staging-ssm-command.sh
+
           bash -n .github/scripts/staging-deploy.sh
           bash -n .github/scripts/staging-ssm-command.sh
 
@@ -92,16 +96,22 @@ jobs:
         if: steps.mode.outputs.mode == 'deploy'
         env:
           REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-          SOURCE_TAG: ${{ inputs.image_tag || 'dev-latest' }}
+          SOURCE_TAG: ${{ vars.STAGING_INPUT_API_IMAGE_TAG || 'dev-latest' }}
         run: |
           set -euo pipefail
+
           image="${REGISTRY}/${ECR_REPOSITORY}"
-          digest=$(aws ecr describe-images \
+
+          if ! digest=$(aws ecr describe-images \
             --repository-name "$ECR_REPOSITORY" \
             --image-ids "imageTag=${SOURCE_TAG}" \
             --query 'imageDetails[0].imageDigest' \
-            --output text)
-          if [[ -z "$digest" || "$digest" == None ]]; then
+            --output text); then
+            echo "::error::Unable to resolve ECR image tag '${SOURCE_TAG}'."
+            exit 1
+          fi
+
+          if [[ -z "$digest" || "$digest" == "None" ]]; then
             echo "::error::ECR image tag '${SOURCE_TAG}' was not found in ${ECR_REPOSITORY}."
             exit 1
           fi
@@ -111,7 +121,9 @@ jobs:
             --image-ids "imageDigest=${digest}" \
             --query 'imageDetails[0].imageTags' \
             --output json)
+
           immutable_tag=$(jq -r '[.[]? | select(test("^[0-9a-f]{12}$"))] | sort | last // empty' <<< "$tags")
+
           deploy_tag="${immutable_tag:-$SOURCE_TAG}"
           deploy_image="${image}@${digest}"
 
@@ -120,6 +132,7 @@ jobs:
             echo "tag=${deploy_tag}"
             echo "digest=${digest}"
           } >> "$GITHUB_OUTPUT"
+
           {
             echo "## Staging image resolved from ECR"
             echo ""
@@ -134,16 +147,20 @@ jobs:
         id: instance
         run: |
           set -euo pipefail
+
           ids=$(aws ec2 describe-instances \
             --filters "Name=tag:Name,Values=agrovesto-dev-os-apps" \
                       "Name=instance-state-name,Values=running" \
             --query 'Reservations[].Instances[].InstanceId' \
             --output text)
+
           count=$(wc -w <<< "$ids")
+
           if [[ "$count" -ne 1 ]]; then
             echo "::error::Expected one running EC2 instance tagged agrovesto-dev-os-apps; found ${count}."
             exit 1
           fi
+
           echo "id=${ids}" >> "$GITHUB_OUTPUT"
 
       - name: Deploy or roll back through SSM
@@ -154,7 +171,8 @@ jobs:
           DEPLOY_IMAGE: ${{ steps.image.outputs.image }}
           DEPLOY_TAG: ${{ steps.image.outputs.tag }}
           COMMIT_SHA: ${{ steps.image.outputs.tag || github.sha }}
-        run: bash .github/scripts/staging-ssm-command.sh
+        run: |
+          bash .github/scripts/staging-ssm-command.sh
 
       - name: External staging health check
         id: external-health
@@ -163,19 +181,28 @@ jobs:
           HEALTH_URL: ${{ vars.HEALTH_URL }}
         run: |
           set -euo pipefail
+
           for _ in $(seq 1 30); do
             if curl --fail --silent --show-error --max-time 5 "$HEALTH_URL" >/dev/null; then
               echo "External health check passed: ${HEALTH_URL}"
               exit 0
             fi
+
             sleep 5
           done
+
           echo "::error::External health check failed: ${HEALTH_URL}"
           exit 1
 
       - name: Automatically roll back after failed external check
         id: automatic-rollback
-        if: ${{ failure() && steps.mode.outputs.mode == 'deploy' && steps.ssm.outcome == 'success' && steps.external-health.outcome == 'failure' }}
+        if: >-
+          ${{
+            failure() &&
+            steps.mode.outputs.mode == 'deploy' &&
+            steps.ssm.outcome == 'success' &&
+            steps.external-health.outcome == 'failure'
+          }}
         env:
           INSTANCE_ID: ${{ steps.instance.outputs.id }}
           DEPLOY_MODE: rollback
@@ -185,12 +212,17 @@ jobs:
           SSM_COMMENT: auto-rollback-input-api-after-health-failure
         run: |
           set -euo pipefail
-          echo "External post-cutover validation failed; switching back to the previous healthy slot through SSM."
+
+          echo "External post-cutover validation failed."
+          echo "Switching back to the previous healthy slot through SSM."
+
           bash .github/scripts/staging-ssm-command.sh
+
           {
             echo "## Automatic staging rollback"
             echo ""
-            echo "The external post-cutover health check failed. Traffic was rolled back to the previous healthy slot."
+            echo "The external post-cutover health check failed."
+            echo "Traffic was rolled back to the previous healthy slot."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Release summary
