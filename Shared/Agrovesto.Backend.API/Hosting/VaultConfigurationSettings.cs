@@ -1,3 +1,4 @@
+
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Configuration;
 using VaultSharp.Extensions.Configuration;
@@ -27,61 +28,99 @@ public sealed record VaultConfigurationSettings(
         ArgumentException.ThrowIfNullOrWhiteSpace(serviceName);
 
         var enabledSetting = configuration["Vault:Enabled"];
-        var isDevelopment = environmentName.Equals("Development", StringComparison.OrdinalIgnoreCase)
+
+        var isDevelopment =
+            environmentName.Equals("Development", StringComparison.OrdinalIgnoreCase)
             || environmentName.Equals("dev", StringComparison.OrdinalIgnoreCase);
+
         var enabled = enabledSetting is null
             ? !isDevelopment
             : bool.TryParse(enabledSetting, out var configuredEnabled)
                 ? configuredEnabled
-                : throw new InvalidOperationException("Vault:Enabled must be either true or false.");
+                : throw new InvalidOperationException(
+                    "Vault:Enabled must be either true or false.");
 
         var resolvedServiceName = configuration["Vault:ServiceName"];
+
         if (string.IsNullOrWhiteSpace(resolvedServiceName))
         {
             resolvedServiceName = serviceName;
         }
 
-        var mountPoint = (configuration["Vault:MountPoint"] ?? "kv").Trim('/');
+        // Support both deployment environment variables and appsettings configuration.
+        var mountPoint = (
+            configuration["VAULT_KV_MOUNT"]
+            ?? configuration["Vault:MountPoint"]
+            ?? "kv"
+        ).Trim('/');
+
         if (string.IsNullOrWhiteSpace(mountPoint))
         {
-            throw new InvalidOperationException("Vault:MountPoint cannot be empty.");
+            throw new InvalidOperationException(
+                "Vault:MountPoint or VAULT_KV_MOUNT cannot be empty.");
         }
 
         var configuredEnvironment = configuration["Vault:Environment"];
-        var environmentSegment = NormalizeEnvironment(
-            string.IsNullOrWhiteSpace(configuredEnvironment) ? environmentName : configuredEnvironment);
 
-        var configuredPath = configuration["Vault:SecretPath"];
+        var environmentSegment = NormalizeEnvironment(
+            string.IsNullOrWhiteSpace(configuredEnvironment)
+                ? environmentName
+                : configuredEnvironment);
+
+        // Prefer the deployment environment variable.
+        // Fall back to the standard .NET Vault configuration key.
+        var configuredPath =
+            configuration["VAULT_SECRET_PATH"]
+            ?? configuration["Vault:SecretPath"];
+
+        // Use appsettings (plural) consistently.
         var fullPath = string.IsNullOrWhiteSpace(configuredPath)
-            ? $"{mountPoint}/{resolvedServiceName}/{environmentSegment}/appsetting"
+            ? $"{mountPoint}/{resolvedServiceName}/{environmentSegment}/appsettings"
             : configuredPath.Trim('/');
 
-        // VaultSharp accepts the KV mount and the path within that mount separately. Accept
-        // the full form from deployment configuration (kv/{service}/...) and normalize it here.
+        // VaultSharp accepts the KV mount and logical path separately.
+        // Accept both:
+        // kv/input-financing/staging/appsettings
+        // input-financing/staging/appsettings
         var mountPrefix = $"{mountPoint}/";
-        var logicalPath = fullPath.StartsWith(mountPrefix, StringComparison.OrdinalIgnoreCase)
-            ? fullPath[mountPrefix.Length..]
-            : fullPath;
+
+        var logicalPath = fullPath.StartsWith(
+            mountPrefix,
+            StringComparison.OrdinalIgnoreCase)
+                ? fullPath[mountPrefix.Length..]
+                : fullPath;
 
         if (string.IsNullOrWhiteSpace(logicalPath))
         {
-            throw new InvalidOperationException("Vault:SecretPath must identify a secret within the configured mount.");
+            throw new InvalidOperationException(
+                "Vault:SecretPath must identify a secret within the configured mount.");
         }
 
-        var address = configuration["VAULT_ADDR"] ?? configuration["Vault:Address"];
-        var roleId = configuration["VAULT_ROLE_ID"] ?? configuration["Vault:RoleId"];
-        var secretId = configuration["VAULT_SECRET_ID"] ?? configuration["Vault:SecretId"];
+        var address =
+            configuration["VAULT_ADDR"]
+            ?? configuration["Vault:Address"];
+
+        var roleId =
+            configuration["VAULT_ROLE_ID"]
+            ?? configuration["Vault:RoleId"];
+
+        var secretId =
+            configuration["VAULT_SECRET_ID"]
+            ?? configuration["Vault:SecretId"];
 
         if (enabled)
         {
             if (string.IsNullOrWhiteSpace(address))
             {
-                throw new InvalidOperationException("Vault is enabled, but VAULT_ADDR (or Vault:Address) is not configured.");
+                throw new InvalidOperationException(
+                    "Vault is enabled, but VAULT_ADDR (or Vault:Address) is not configured.");
             }
 
-            if (string.IsNullOrWhiteSpace(roleId) || string.IsNullOrWhiteSpace(secretId))
+            if (string.IsNullOrWhiteSpace(roleId)
+                || string.IsNullOrWhiteSpace(secretId))
             {
-                throw new InvalidOperationException("Vault AppRole is enabled, but VAULT_ROLE_ID and VAULT_SECRET_ID are not configured.");
+                throw new InvalidOperationException(
+                    "Vault AppRole is enabled, but VAULT_ROLE_ID and VAULT_SECRET_ID are not configured.");
             }
         }
 
@@ -95,9 +134,15 @@ public sealed record VaultConfigurationSettings(
             secretId);
     }
 
-    public static VaultConfigurationSettings AddTo(WebApplicationBuilder builder, string serviceName)
+    public static VaultConfigurationSettings AddTo(
+        WebApplicationBuilder builder,
+        string serviceName)
     {
-        var settings = Resolve(builder.Configuration, builder.Environment.EnvironmentName, serviceName);
+        var settings = Resolve(
+            builder.Configuration,
+            builder.Environment.EnvironmentName,
+            serviceName);
+
         if (!settings.Enabled)
         {
             return settings;
@@ -106,7 +151,9 @@ public sealed record VaultConfigurationSettings(
         ((IConfigurationBuilder)builder.Configuration).AddVaultConfiguration(
             () => new VaultOptions(
                 settings.Address!,
-                new AppRoleAuthMethodInfo(settings.RoleId!, settings.SecretId!),
+                new AppRoleAuthMethodInfo(
+                    settings.RoleId!,
+                    settings.SecretId!),
                 reloadOnChange: true,
                 reloadCheckIntervalSeconds: 60),
             settings.SecretPath,
@@ -115,10 +162,11 @@ public sealed record VaultConfigurationSettings(
         return settings;
     }
 
-    private static string NormalizeEnvironment(string environmentName) => environmentName.ToLowerInvariant() switch
-    {
-        "production" or "prod" => "prod",
-        "development" or "dev" or "staging" => "staging",
-        var value => value
-    };
+    private static string NormalizeEnvironment(string environmentName) =>
+        environmentName.ToLowerInvariant() switch
+        {
+            "production" or "prod" => "prod",
+            "development" or "dev" or "staging" => "staging",
+            var value => value
+        };
 }

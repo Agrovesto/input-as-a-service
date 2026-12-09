@@ -1,3 +1,4 @@
+
 using Agrovesto.Backend.API.Hosting;
 using Microsoft.Extensions.Configuration;
 
@@ -10,18 +11,21 @@ public sealed class VaultConfigurationSettingsTests
     {
         var configuration = CreateConfiguration(new Dictionary<string, string?>
         {
-            ["Vault:SecretPath"] = "kv/input-financing/staging/appsetting",
+            ["Vault:SecretPath"] = "kv/input-financing/staging/appsettings",
             ["Vault:Address"] = "https://vault.example.internal",
             ["VAULT_ROLE_ID"] = "role-id",
             ["VAULT_SECRET_ID"] = "secret-id"
         });
 
-        var settings = VaultConfigurationSettings.Resolve(configuration, "Staging", "input-financing");
+        var settings = VaultConfigurationSettings.Resolve(
+            configuration,
+            "Staging",
+            "input-financing");
 
         Assert.True(settings.Enabled);
         Assert.Equal("input-financing", settings.ServiceName);
         Assert.Equal("kv", settings.MountPoint);
-        Assert.Equal("input-financing/staging/appsetting", settings.SecretPath);
+        Assert.Equal("input-financing/staging/appsettings", settings.SecretPath);
         Assert.Equal("https://vault.example.internal", settings.Address);
     }
 
@@ -35,9 +39,12 @@ public sealed class VaultConfigurationSettingsTests
             ["VAULT_SECRET_ID"] = "secret-id"
         });
 
-        var settings = VaultConfigurationSettings.Resolve(configuration, "Production", "input-financing");
+        var settings = VaultConfigurationSettings.Resolve(
+            configuration,
+            "Production",
+            "input-financing");
 
-        Assert.Equal("input-financing/prod/appsetting", settings.SecretPath);
+        Assert.Equal("input-financing/prod/appsettings", settings.SecretPath);
     }
 
     [Theory]
@@ -51,7 +58,75 @@ public sealed class VaultConfigurationSettingsTests
             "input-financing");
 
         Assert.False(settings.Enabled);
-        Assert.Equal("input-financing/staging/appsetting", settings.SecretPath);
+        Assert.Equal("input-financing/staging/appsettings", settings.SecretPath);
+    }
+
+    [Fact]
+    public void Resolve_UsesDeploymentVaultEnvironmentVariables()
+    {
+        var configuration = CreateConfiguration(new Dictionary<string, string?>
+        {
+            ["VAULT_ADDR"] = "http://agrovesto-vault:8200",
+            ["VAULT_KV_MOUNT"] = "kv",
+            ["VAULT_SECRET_PATH"] = "input-financing/staging/appsettings",
+            ["VAULT_ROLE_ID"] = "role-id",
+            ["VAULT_SECRET_ID"] = "secret-id"
+        });
+
+        var settings = VaultConfigurationSettings.Resolve(
+            configuration,
+            "Staging",
+            "input-financing");
+
+        Assert.True(settings.Enabled);
+        Assert.Equal("kv", settings.MountPoint);
+        Assert.Equal("input-financing/staging/appsettings", settings.SecretPath);
+        Assert.Equal("http://agrovesto-vault:8200", settings.Address);
+        Assert.Equal("role-id", settings.RoleId);
+        Assert.Equal("secret-id", settings.SecretId);
+    }
+
+    [Fact]
+    public void Resolve_UsesDeploymentVariablesBeforeVaultConfigurationValues()
+    {
+        var configuration = CreateConfiguration(new Dictionary<string, string?>
+        {
+            ["Vault:MountPoint"] = "old-kv",
+            ["Vault:SecretPath"] = "old-service/staging/appsettings",
+            ["VAULT_KV_MOUNT"] = "kv",
+            ["VAULT_SECRET_PATH"] = "input-financing/staging/appsettings",
+            ["Vault:Address"] = "https://vault.example.internal",
+            ["VAULT_ROLE_ID"] = "role-id",
+            ["VAULT_SECRET_ID"] = "secret-id"
+        });
+
+        var settings = VaultConfigurationSettings.Resolve(
+            configuration,
+            "Staging",
+            "input-financing");
+
+        Assert.Equal("kv", settings.MountPoint);
+        Assert.Equal("input-financing/staging/appsettings", settings.SecretPath);
+    }
+
+    [Fact]
+    public void Resolve_UsesConfiguredVaultServiceName()
+    {
+        var configuration = CreateConfiguration(new Dictionary<string, string?>
+        {
+            ["Vault:ServiceName"] = "input-financing",
+            ["Vault:Address"] = "https://vault.example.internal",
+            ["VAULT_ROLE_ID"] = "role-id",
+            ["VAULT_SECRET_ID"] = "secret-id"
+        });
+
+        var settings = VaultConfigurationSettings.Resolve(
+            configuration,
+            "Staging",
+            "input-api");
+
+        Assert.Equal("input-financing", settings.ServiceName);
+        Assert.Equal("input-financing/staging/appsettings", settings.SecretPath);
     }
 
     [Fact]
@@ -64,13 +139,17 @@ public sealed class VaultConfigurationSettingsTests
         });
 
         var exception = Assert.Throws<InvalidOperationException>(() =>
-            VaultConfigurationSettings.Resolve(configuration, "Staging", "input-financing"));
+            VaultConfigurationSettings.Resolve(
+                configuration,
+                "Staging",
+                "input-financing"));
 
         Assert.Contains("VAULT_ROLE_ID", exception.Message);
         Assert.DoesNotContain("secret-id", exception.Message);
     }
 
-    private static IConfiguration CreateConfiguration(Dictionary<string, string?> values) =>
+    private static IConfiguration CreateConfiguration(
+        Dictionary<string, string?> values) =>
         new ConfigurationBuilder()
             .AddInMemoryCollection(values)
             .Build();
