@@ -1,10 +1,5 @@
 ﻿using Agrovesto.Backend.Core.Models.Businesses.Input;
 using Agrovesto.Backend.Infrastructure.Entities.Businesses;
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
 
 namespace Agrovesto.Backend.Infrastructure.Logic.Services
 {
@@ -17,42 +12,67 @@ namespace Agrovesto.Backend.Infrastructure.Logic.Services
     {
         public List<RepaymentSchedule> GenerateSchedule(RepaymentEngineRequest request)
         {
-            var schedule = new List<RepaymentSchedule>();
+            ArgumentNullException.ThrowIfNull(request);
 
-            var installmentCount = request.Duration;
-            var amountPerInstallment = request.TotalAmount / installmentCount;
-
-            var currentDate = request.StartDate;
-
-            for (int i = 1; i <= installmentCount; i++)
+            if (request.Duration <= 0)
             {
-                currentDate = AddFrequency(currentDate.Value, request.Frequency);
+                throw new ArgumentOutOfRangeException(
+                    nameof(request.Duration),
+                    "Repayment duration must be greater than zero.");
+            }
 
-                var isWithinGrace = currentDate <= request.GracePeriod;
+            if (!request.StartDate.HasValue)
+            {
+                throw new ArgumentException("A repayment start date is required.", nameof(request.StartDate));
+            }
+
+            if (request.TotalAmount < 0)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(request.TotalAmount),
+                    "Repayment amount cannot be negative.");
+            }
+
+            if (request.Frequency == RepaymentFrequency.NA)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(request.Frequency),
+                    "A repayment frequency must be selected.");
+            }
+
+            var schedule = new List<RepaymentSchedule>(request.Duration);
+            var amountPerInstallment = request.TotalAmount / request.Duration;
+            var allocatedAmount = 0m;
+            var currentDate = request.StartDate.Value;
+
+            for (var installmentNumber = 1; installmentNumber <= request.Duration; installmentNumber++)
+            {
+                currentDate = AddFrequency(currentDate, request.Frequency);
+                var amount = installmentNumber == request.Duration
+                    ? request.TotalAmount - allocatedAmount
+                    : amountPerInstallment;
+                allocatedAmount += amount;
 
                 schedule.Add(new RepaymentSchedule
                 {
-                    InstallmentNumber = i,
-                    DueDate = currentDate.Value,
-                    Amount = amountPerInstallment,
-                    IsWithinGracePeriod = isWithinGrace
+                    InstallmentNumber = installmentNumber,
+                    DueDate = currentDate,
+                    Amount = amount,
+                    IsWithinGracePeriod = request.GracePeriod.HasValue && currentDate <= request.GracePeriod.Value
                 });
             }
 
             return schedule;
         }
 
-        private DateTimeOffset AddFrequency(DateTimeOffset date, RepaymentFrequency frequency)
+        private static DateTimeOffset AddFrequency(DateTimeOffset date, RepaymentFrequency frequency) => frequency switch
         {
-            return frequency switch
-            {
-                RepaymentFrequency.Daily => date.AddDays(7),
-                RepaymentFrequency.Weekly => date.AddDays(14),
-                RepaymentFrequency.Monthly => date.AddMonths(1),
-                RepaymentFrequency.Quarterly => date.AddMonths(3),
-                RepaymentFrequency.Yearly => date.AddYears(1),
-                _ => date
-            };
-        }
+            RepaymentFrequency.Daily => date.AddDays(1),
+            RepaymentFrequency.Weekly => date.AddDays(7),
+            RepaymentFrequency.Monthly => date.AddMonths(1),
+            RepaymentFrequency.Quarterly => date.AddMonths(3),
+            RepaymentFrequency.Yearly => date.AddYears(1),
+            _ => throw new ArgumentOutOfRangeException(nameof(frequency), frequency, "Unsupported repayment frequency.")
+        };
     }
 }
