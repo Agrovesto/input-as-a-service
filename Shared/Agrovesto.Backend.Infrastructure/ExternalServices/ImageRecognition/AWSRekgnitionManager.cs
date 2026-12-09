@@ -1,13 +1,11 @@
-﻿using Agrovesto.Backend.Core.Enums;
+using Agrovesto.Backend.Core.Enums;
 using Agrovesto.Backend.Core.Exceptions;
 using Agrovesto.Backend.Core.Interfaces.Repositories;
 using Agrovesto.Backend.Core.Interfaces.Services;
 using Agrovesto.Backend.Core.Models.Common;
 using Agrovesto.Backend.Infrastructure.Logic.Managers;
-using Amazon;
 using Amazon.Rekognition;
 using Amazon.Rekognition.Model;
-using Amazon.Runtime;
 using Amazon.S3;
 using Amazon.S3.Model;
 using Amazon.S3.Transfer;
@@ -25,8 +23,8 @@ namespace Agrovesto.Backend.Infrastructure.ExternalServices.ImageRecognition
 {
     public class AWSRekgnitionManager : IAWSRekognitionManager
     {
-        private readonly AmazonRekognitionClient _rekognitionClient;
-        private readonly AmazonS3Client _s3Client;
+        private readonly IAmazonRekognition _rekognitionClient;
+        private readonly IAmazonS3 _s3Client;
         private readonly IConfiguration _configuration;
         private readonly IFarmerRepository _farmerRepository;
         private const float SimilarityThreshold = 70F;
@@ -35,69 +33,19 @@ namespace Agrovesto.Backend.Infrastructure.ExternalServices.ImageRecognition
 
 
         public AWSRekgnitionManager(
-    IConfiguration configuration,
-    ILogger<AWSRekgnitionManager> log,
-    IFarmerRepository farmerRepository)
+            IConfiguration configuration,
+            ILogger<AWSRekgnitionManager> log,
+            IFarmerRepository farmerRepository,
+            IAmazonRekognition rekognitionClient,
+            IAmazonS3 s3Client)
         {
             _log = log;
-
-            Console.WriteLine("========== AWS CONFIG DEBUG ==========");
-
-            foreach (var item in configuration.AsEnumerable())
-            {
-                if (item.Key.StartsWith("AWS"))
-                {
-                    Console.WriteLine($"{item.Key} = {item.Value}");
-                }
-            }
-
             _bucketName = configuration["AWS:BucketName"];
-
-            var awsAccessKey = configuration["AWS:AccessKey"];
-            var awsSecretKey = configuration["AWS:SecretKey"];
-            var region = configuration["AWS:Region"];
-
-            Console.WriteLine($"Region = {region}");
-
-            if (string.IsNullOrEmpty(region))
-            {
-                throw new AmazonClientException("AWS Region is not configured properly.");
-            }
-
-            var credentials = new BasicAWSCredentials(awsAccessKey, awsSecretKey);
-
-            _rekognitionClient = new AmazonRekognitionClient(
-                credentials,
-                RegionEndpoint.GetBySystemName(region));
-
-            _s3Client = new AmazonS3Client(
-                credentials,
-                RegionEndpoint.GetBySystemName(region));
-
+            _rekognitionClient = rekognitionClient;
+            _s3Client = s3Client;
             _configuration = configuration;
             _farmerRepository = farmerRepository;
         }
-        //public AWSRekgnitionManager(IConfiguration configuration, ILogger<AWSRekgnitionManager> log, IFarmerRepository farmerRepository)
-        //{
-        //    _log = log;
-        //    _bucketName = configuration["AWS:BucketName"];
-        //    var awsAccessKey = configuration["AWS:AccessKey"];
-        //    var awsSecretKey = configuration["AWS:SecretKey"];
-        //    var region = configuration["AWS:Region"]; // Ensure this is set in appsettings.json
-
-        //    if (string.IsNullOrEmpty(region))
-        //    {
-        //        throw new AmazonClientException("AWS Region is not configured properly.");
-        //    }
-
-        //    var credentials = new BasicAWSCredentials(awsAccessKey, awsSecretKey);
-        //    _rekognitionClient = new AmazonRekognitionClient(credentials, RegionEndpoint.GetBySystemName(region));
-
-        //    _s3Client = new AmazonS3Client(credentials, RegionEndpoint.GetBySystemName(region));
-
-        //    _configuration = configuration;
-        //    _farmerRepository = farmerRepository;
-        //}
 
         public async Task<(byte[] FileBytes, string ContentType, string FileName)> GetFileAsync(string fileKey)
         {
