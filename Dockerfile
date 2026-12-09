@@ -3,7 +3,7 @@
 ########################################
 # STAGE 1 — BUILD
 ########################################
-FROM mcr.microsoft.com/dotnet/sdk:8.0.425-jammy AS build
+FROM mcr.microsoft.com/dotnet/sdk:8.0.423-jammy AS build
 
 WORKDIR /src
 
