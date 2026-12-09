@@ -209,6 +209,7 @@ jobs:
       - name: Install SonarScanner
         run: |
           dotnet tool install --global dotnet-sonarscanner
+          dotnet tool install --global dotnet-coverage
           echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
 
       - name: Restore dependencies
@@ -241,7 +242,7 @@ jobs:
             /v:"${VERSION}" \
             /d:sonar.host.url="${SONAR_HOST_URL}" \
             /d:sonar.token="${SONAR_TOKEN}" \
-            /d:sonar.cs.opencover.reportsPaths="${GITHUB_WORKSPACE}/coverage/**/coverage.opencover.xml" \
+            /d:sonar.cs.vscoveragexml.reportsPaths="${GITHUB_WORKSPACE}/coverage/coverage.xml" \
             /d:sonar.cs.vstest.reportsPaths="${GITHUB_WORKSPACE}/coverage/**/*.trx" \
             /d:sonar.exclusions="**/bin/**,**/obj/**,**/Migrations/**,**/*.md,**/wwwroot/**" \
             /d:sonar.coverage.exclusions="**/*Tests/**,**/Program.cs,**/Startup.cs"
@@ -256,17 +257,13 @@ jobs:
 
       - name: Test with coverage
         id: tests
+        timeout-minutes: 15
         run: |
           set -euo pipefail
           rm -rf ./coverage
           mkdir -p ./coverage
-          dotnet test "$TEST_PROJECT" \
-            -c Release \
-            --no-build \
-            --logger "trx;LogFileName=test-results.trx" \
-            --collect:"XPlat Code Coverage" \
-            --results-directory ./coverage \
-            -- DataCollectionRunSettings.DataCollectors.DataCollector.Configuration.Format=opencover
+          dotnet-coverage collect -s coverage.config -f xml -o coverage/coverage.xml \
+            "dotnet test $TEST_PROJECT -c Release --no-build --blame-hang-timeout 5m --logger trx --results-directory ./coverage"
 
       - name: SonarQube end
         if: always() && steps.tests.outcome != 'skipped'
