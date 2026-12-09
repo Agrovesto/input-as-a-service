@@ -357,7 +357,7 @@ jobs:
   # PUSH to dev: Build & Push image to dev ECR account
   # (No deploy here — dev workflow pulls and deploys)
   # =========================================================================
-build-and-push:
+  build-and-push:
     name: 🚀 Build & Push to ECR (dev account)
 
     if: >-
