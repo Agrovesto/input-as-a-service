@@ -123,18 +123,20 @@ RUN mkdir -p /app/logs \
 EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
-  CMD port="${ASPNETCORE_URLS:-}"; \
-      if [ -n "$port" ]; then \
-        port="${port%%;*}"; \
-        port="${port##*:}"; \
-      else \
-        port="${ASPNETCORE_HTTP_PORTS:-8080}"; \
-        port="${port%%;*}"; \
+  CMD-SHELL 'port="${HEALTHCHECK_PORT:-}"; \
+      if [ -z "$port" ]; then \
+        if [ -n "${ASPNETCORE_URLS:-}" ]; then \
+          endpoint="${ASPNETCORE_URLS%%;*}"; \
+          port="${endpoint##*:}"; \
+          port="${port%%/*}"; \
+        else \
+          ports="${ASPNETCORE_HTTP_PORTS:-8080}"; \
+          port="${ports%%;*}"; \
+        fi; \
       fi; \
-      port="${port%%/*}"; \
-      case "$port" in *[!0-9]*|'') port=8080 ;; esac; \
-      port="${HEALTHCHECK_PORT:-$port}"; \
-      curl --fail --silent --max-time 4 "http://127.0.0.1:$port/health/live" || exit 1
+      case "$port" in ""|*[!0-9]*) port=8080 ;; esac; \
+      exec curl --fail --silent --show-error --max-time 4 \
+      "http://127.0.0.1:${port}/health/live"'
 ########################################
 # NON-ROOT
 ########################################
