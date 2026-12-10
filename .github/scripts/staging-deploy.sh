@@ -35,15 +35,14 @@ GREEN_PORT="${GREEN_PORT:-5014}"
   die "input-api must use blue port 5013 and green port 5014"
 
 UPSTREAM_NAME="input_api"
-
 NOMAOS_STATE_DIR="${NOMAOS_STATE_DIR:-/opt/nomaos}"
 
 APP_ENV_FILE="$NOMAOS_STATE_DIR/env/$APP_NAME.env"
 APP_ENV_JSON="$NOMAOS_STATE_DIR/env/$APP_NAME.json"
 APP_ENV_SOURCE=""
 
-# Rollback reuses an existing container and does not need the current
-# deployment environment file.
+# Rollback reuses an existing container. It does not require
+# the current deployment environment file.
 if [[ "$DEPLOY_MODE" == "deploy" ]]; then
   : "${AWS_REGION:?AWS_REGION is required for deploy mode}"
 
@@ -80,7 +79,7 @@ command -v curl >/dev/null 2>&1 ||
   die "curl is required on the EC2 host"
 
 # ---------------------------------------------------------------------------
-# Slot helpers
+# SLOT HELPERS
 # ---------------------------------------------------------------------------
 
 slot_port() {
@@ -100,18 +99,28 @@ other_slot() {
 }
 
 # ---------------------------------------------------------------------------
-# Runtime environment normalization
+# RUNTIME ENVIRONMENT NORMALIZATION
 #
-# The application reads Redis:ConnectionString.
-# .NET environment-variable configuration maps Redis__ConnectionString
-# to Redis:ConnectionString.
+# Legacy environment variables are translated into the canonical
+# .NET configuration keys expected by the application.
 #
-# Legacy names are normalized here:
-#   REDIS_CONNECTION_STRING -> Redis__ConnectionString
-#   VAULT_SECRET_PATH       -> Vault__SecretPath
+# DB_CONNECTION_STRING
+#   -> ConnectionStrings__DefaultConnection
 #
-# Vault address and AppRole credentials remain VAULT_* variables because
-# VaultConfigurationSettings reads those names directly.
+# REDIS_CONNECTION_STRING
+#   -> Redis__ConnectionString
+#
+# VAULT_SECRET_PATH
+#   -> Vault__SecretPath
+#
+# VAULT_MOUNT_POINT
+#   -> Vault__MountPoint
+#
+# The application reads:
+#   builder.Configuration.GetConnectionString("DefaultConnection")
+#
+# .NET maps ConnectionStrings__DefaultConnection to
+# ConnectionStrings:DefaultConnection.
 # ---------------------------------------------------------------------------
 
 canonical_env_key() {
@@ -119,21 +128,31 @@ canonical_env_key() {
     REDIS_CONNECTION_STRING)
       printf 'Redis__ConnectionString\n'
       ;;
+
+    DB_CONNECTION_STRING)
+      printf 'ConnectionStrings__DefaultConnection\n'
+      ;;
+
     VAULT_SECRET_PATH)
       printf 'Vault__SecretPath\n'
       ;;
+
     VAULT_MOUNT_POINT)
       printf 'Vault__MountPoint\n'
       ;;
+
     VAULT_ENVIRONMENT)
       printf 'Vault__Environment\n'
       ;;
+
     VAULT_SERVICE_NAME)
       printf 'Vault__ServiceName\n'
       ;;
+
     VAULT_ENABLED)
       printf 'Vault__Enabled\n'
       ;;
+
     *)
       printf '%s\n' "$1"
       ;;
@@ -155,6 +174,10 @@ emit_env() {
   printf '%s=%s\n' "$key" "$value" >> "$RUNTIME_ENV_FILE"
 }
 
+# ---------------------------------------------------------------------------
+# DOTENV NORMALIZATION
+# ---------------------------------------------------------------------------
+
 normalize_dotenv() {
   local line
   local trimmed
@@ -163,7 +186,8 @@ normalize_dotenv() {
   local normalized_key
 
   while IFS= read -r line || [[ -n "$line" ]]; do
-    # Support normal Windows CRLF files.
+
+    # Support Windows CRLF files.
     line="${line%$'\r'}"
 
     trimmed="${line#"${line%%[![:space:]]*}"}"
@@ -174,7 +198,7 @@ normalize_dotenv() {
 
     line="$trimmed"
 
-    # Support "export KEY=value".
+    # Support export KEY=value.
     if [[ "$line" == export\ * ]]; then
       line="${line#export }"
       line="${line#"${line%%[![:space:]]*}"}"
@@ -186,8 +210,9 @@ normalize_dotenv() {
     key="${line%%=*}"
     value="${line#*=}"
 
-    # Trim whitespace around the key, not the value.
-    key="$(printf '%s' "$key" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    # Trim whitespace around key.
+    key="$(printf '%s' "$key" |
+      sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
 
     [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] ||
       die "invalid environment key in $APP_ENV_SOURCE"
@@ -219,6 +244,10 @@ normalize_dotenv() {
   done < "$APP_ENV_SOURCE"
 }
 
+# ---------------------------------------------------------------------------
+# JSON ENVIRONMENT NORMALIZATION
+# ---------------------------------------------------------------------------
+
 normalize_json_env() {
   command -v python3 >/dev/null 2>&1 ||
     die "python3 is required to read $APP_ENV_SOURCE"
@@ -243,6 +272,7 @@ def unique_object(pairs):
 
 aliases = {
     "REDIS_CONNECTION_STRING": "Redis__ConnectionString",
+    "DB_CONNECTION_STRING": "ConnectionStrings__DefaultConnection",
     "VAULT_SECRET_PATH": "Vault__SecretPath",
     "VAULT_MOUNT_POINT": "Vault__MountPoint",
     "VAULT_ENVIRONMENT": "Vault__Environment",
@@ -291,8 +321,13 @@ for key, value in values.items():
         )
 
     print(f"{output_key}={text}")
+
 PYJSON
 }
+
+# ---------------------------------------------------------------------------
+# ENVIRONMENT VALIDATION
+# ---------------------------------------------------------------------------
 
 env_has_nonempty_key() {
   local wanted="$1"
@@ -321,7 +356,7 @@ require_nonempty_env() {
 }
 
 # ---------------------------------------------------------------------------
-# Atomic state and Nginx configuration helpers
+# ATOMIC STATE AND NGINX CONFIGURATION HELPERS
 # ---------------------------------------------------------------------------
 
 write_active_slot() {
@@ -383,7 +418,7 @@ restore_upstream() {
 }
 
 # ---------------------------------------------------------------------------
-# Docker network helpers
+# DOCKER NETWORK HELPERS
 # ---------------------------------------------------------------------------
 
 container_has_network() {
@@ -416,7 +451,7 @@ ensure_network_attached() {
 }
 
 # ---------------------------------------------------------------------------
-# Container health and HTTP readiness
+# DOCKER HEALTH CHECK
 # ---------------------------------------------------------------------------
 
 wait_for_container_health() {
@@ -426,6 +461,7 @@ wait_for_container_health() {
   local attempt
 
   for ((attempt = 1; attempt <= 60; attempt++)); do
+
     state="$(
       docker inspect -f '{{.State.Status}}' "$container" 2>/dev/null || true
     )"
@@ -482,6 +518,10 @@ wait_for_container_health() {
   return 1
 }
 
+# ---------------------------------------------------------------------------
+# APPLICATION READINESS CHECK
+# ---------------------------------------------------------------------------
+
 wait_for_http() {
   local url="$1"
   local attempt
@@ -491,7 +531,8 @@ wait_for_http() {
       --fail \
       --silent \
       --show-error \
-      --max-time 5 \
+      --connect-timeout 5 \
+      --max-time 15 \
       "$url" >/dev/null 2>&1; then
 
       return 0
@@ -502,6 +543,10 @@ wait_for_http() {
 
   return 1
 }
+
+# ---------------------------------------------------------------------------
+# CANDIDATE DIAGNOSTICS
+# ---------------------------------------------------------------------------
 
 diagnose_candidate() {
   local container="$1"
@@ -537,12 +582,12 @@ diagnose_candidate() {
 
   log "========== APPLICATION READINESS RESPONSE =========="
 
-  curl --silent --show-error --include --max-time 10 \
+  curl --silent --show-error --include --max-time 15 \
     "$ready_url" 2>&1 || true
 }
 
 # ---------------------------------------------------------------------------
-# Active slot and target selection
+# ACTIVE SLOT AND TARGET SELECTION
 # ---------------------------------------------------------------------------
 
 ACTIVE=""
@@ -552,6 +597,7 @@ if [[ -r "$ACTIVE_SLOT_FILE" ]]; then
   ACTIVE="$(tr -d '[:space:]' < "$ACTIVE_SLOT_FILE")"
   HAD_ACTIVE_STATE=true
 else
+  # Initial deployment: blue is the first candidate.
   ACTIVE="green"
 fi
 
@@ -582,7 +628,7 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# Pre-deployment infrastructure validation
+# PRE-DEPLOYMENT INFRASTRUCTURE VALIDATION
 # ---------------------------------------------------------------------------
 
 for network in nomaos_edge nomaos_data; do
@@ -597,10 +643,11 @@ docker inspect -f '{{.State.Status}}' "$NGINX_CONTAINER" 2>/dev/null |
 mkdir -p \
   "$NOMAOS_STATE_DIR/state" \
   "$NOMAOS_STATE_DIR/logs/$APP_NAME" \
+  "$NOMAOS_STATE_DIR/env" \
   "$UPSTREAM_DIR"
 
 # ---------------------------------------------------------------------------
-# Failure recovery state
+# FAILURE RECOVERY STATE
 # ---------------------------------------------------------------------------
 
 UPSTREAM_WRITTEN=false
@@ -657,11 +704,11 @@ cleanup_on_failure() {
 trap cleanup_on_failure EXIT
 
 # ---------------------------------------------------------------------------
-# Ensure the Nginx upstream include exists before deployment.
-# On the first deployment, create a safe placeholder and back it up.
+# ENSURE NGINX UPSTREAM INCLUDE EXISTS
 # ---------------------------------------------------------------------------
 
 if [[ -e "$UPSTREAM_FILE" ]]; then
+
   [[ -f "$UPSTREAM_FILE" && -r "$UPSTREAM_FILE" ]] ||
     die "Nginx upstream file exists but is not a readable regular file: $UPSTREAM_FILE"
 
@@ -690,10 +737,11 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# Deploy
+# DEPLOY
 # ---------------------------------------------------------------------------
 
 if [[ "$DEPLOY_MODE" == "deploy" ]]; then
+
   log "preparing runtime environment from $APP_ENV_SOURCE"
 
   RUNTIME_ENV_FILE="$(
@@ -708,18 +756,21 @@ if [[ "$DEPLOY_MODE" == "deploy" ]]; then
     normalize_dotenv
   fi
 
-  # These variables are read directly by VaultConfigurationSettings or
-  # the application's database configuration.
+  # Required Vault connection and authentication variables.
   require_nonempty_env "VAULT_ADDR"
   require_nonempty_env "VAULT_ROLE_ID"
   require_nonempty_env "VAULT_SECRET_ID"
-  require_nonempty_env "DB_CONNECTION_STRING"
 
-  # Vault:SecretPath is optional because the application builds a default
-  # service/environment-scoped path when it is not configured.
+  # The application uses:
+  # builder.Configuration.GetConnectionString("DefaultConnection")
   #
-  # Redis:ConnectionString may come from Vault or environment configuration.
-  # The legacy REDIS_CONNECTION_STRING name is normalized above.
+  # Therefore, the canonical .NET environment key is:
+  # ConnectionStrings__DefaultConnection
+  #
+  # Legacy DB_CONNECTION_STRING is normalized above.
+  require_nonempty_env "ConnectionStrings__DefaultConnection"
+
+  # Redis may be sourced from Vault or runtime environment configuration.
   if ! env_has_nonempty_key "Redis__ConnectionString" &&
      ! env_has_nonempty_key "NOMAOS_Redis__ConnectionString"; then
 
@@ -736,21 +787,20 @@ if [[ "$DEPLOY_MODE" == "deploy" ]]; then
 
   docker pull "$DEPLOY_IMAGE"
 
-  # Only replace the inactive slot. The currently active slot keeps serving.
+  # Replace only the inactive slot.
+  # The active slot keeps serving throughout candidate startup.
   docker rm -f "$TARGET_CONTAINER" >/dev/null 2>&1 || true
 
   mkdir -p "$NOMAOS_STATE_DIR/logs/$APP_NAME/$TARGET"
 
   chown 1654:1654 "$NOMAOS_STATE_DIR/logs/$APP_NAME/$TARGET"
 
-  # Mark the candidate for cleanup before creation. This also protects
-  # against a partially-created container if docker create fails.
+  # Mark candidate for cleanup before creation.
   CANDIDATE_CREATED=true
 
   log "creating candidate container $TARGET_CONTAINER"
 
-  # Important: create the container without starting the application.
-  # It starts only after both Docker networks have been attached.
+  # Create without starting the application.
   docker create \
     --name "$TARGET_CONTAINER" \
     --restart unless-stopped \
@@ -781,11 +831,7 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# Ensure target is attached to both networks.
-#
-# This also repairs a rollback target that is missing a network. If it was
-# already running and a network had to be added, restart it so application
-# startup occurs with both networks available.
+# ENSURE TARGET NETWORK ATTACHMENT
 # ---------------------------------------------------------------------------
 
 NETWORK_CHANGED=false
@@ -825,7 +871,7 @@ case "$TARGET_STATE" in
 esac
 
 # ---------------------------------------------------------------------------
-# Docker health check
+# WAIT FOR DOCKER HEALTH
 # ---------------------------------------------------------------------------
 
 log "waiting for Docker health on $TARGET_CONTAINER"
@@ -835,7 +881,7 @@ if ! wait_for_container_health "$TARGET_CONTAINER"; then
 fi
 
 # ---------------------------------------------------------------------------
-# Application readiness check
+# APPLICATION READINESS
 # ---------------------------------------------------------------------------
 
 READY_URL="http://127.0.0.1:${TARGET_PORT}${READY_PATH}"
@@ -851,7 +897,7 @@ fi
 log "application readiness check passed"
 
 # ---------------------------------------------------------------------------
-# Nginx-to-container connectivity check
+# NGINX-TO-CONTAINER CONNECTIVITY
 # ---------------------------------------------------------------------------
 
 log "checking Nginx connectivity to $TARGET_CONTAINER:$TARGET_PORT"
@@ -872,7 +918,7 @@ fi
 log "Nginx can reach the candidate container"
 
 # ---------------------------------------------------------------------------
-# Nginx upstream cutover
+# NGINX UPSTREAM CUTOVER
 # ---------------------------------------------------------------------------
 
 log "switching Nginx to $TARGET_CONTAINER:$TARGET_PORT"
@@ -886,11 +932,11 @@ docker exec "$NGINX_CONTAINER" nginx -t ||
 docker exec "$NGINX_CONTAINER" nginx -s reload ||
   die "Nginx reload failed after upstream update"
 
-# Update active-slot state only after Nginx has accepted the new upstream.
+# Update active-slot state only after Nginx accepts the new upstream.
 write_active_slot "$TARGET"
 
 # ---------------------------------------------------------------------------
-# Post-cutover edge health check
+# POST-CUTOVER EDGE HEALTH CHECK
 # ---------------------------------------------------------------------------
 
 log "checking the Nginx edge endpoint"
@@ -898,6 +944,7 @@ log "checking the Nginx edge endpoint"
 edge_ok=false
 
 for attempt in 1 2 3 4 5 6; do
+
   if docker exec "$NGINX_CONTAINER" wget -q -O /dev/null --timeout=5 \
     --header="Host: $EDGE_HEALTH_HOST" \
     "$EDGE_HEALTH_URL"; then
@@ -914,7 +961,7 @@ done
   die "post-cutover Nginx health check failed; previous slot will be restored"
 
 # ---------------------------------------------------------------------------
-# Successful deployment / rollback
+# SUCCESS
 # ---------------------------------------------------------------------------
 
 UPSTREAM_WRITTEN=false
