@@ -61,6 +61,7 @@ jobs:
           version: latest
           scan-type: fs
           scan-ref: .
+          trivyignores: .trivyignore.yaml
           scanners: vuln,secret,misconfig
           format: table
           exit-code: "1"
