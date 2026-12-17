@@ -35,6 +35,8 @@
     <PackageReference Include="OpenTelemetry.Instrumentation.Http" Version="1.21.0" />
     <PackageReference Include="OpenTelemetry.Instrumentation.Runtime" Version="1.21.0" />
     <PackageReference Include="OpenTelemetry.Instrumentation.SqlClient" Version="1.21.0" />
+    <PackageReference Include="OpenTelemetry.Instrumentation.Process" Version="1.21.0" />
+    <PackageReference Include="OpenTelemetry.Instrumentation.StackExchangeRedis" Version="1.21.0" />
     <PackageReference Include="AWS.Logger.SeriLog" Version="3.4.0" />
     <PackageReference Include="AWS.Logger.AspNetCore" Version="3.4.0" />
 
