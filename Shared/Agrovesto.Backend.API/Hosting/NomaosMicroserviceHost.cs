@@ -202,7 +202,7 @@ public static class NomaosMicroserviceHost
                 .AddHttpClientInstrumentation()
                 .AddRuntimeInstrumentation()
                 .AddMeter(ApplicationUptime.MeterName)
-                .AddPrometheusExporter());
+                .AddOtlpExporter());
 
         builder.Services.AddControllers()
             .AddApplicationPart(typeof(BaseController).Assembly)
@@ -278,7 +278,6 @@ public static class NomaosMicroserviceHost
             CreateHealthCheckOptions(check => check.Tags.Contains("ready"))).AllowAnonymous();
         app.MapHealthChecks("/health", CreateHealthCheckOptions()).AllowAnonymous();
         app.MapGet("/health/uptime", HealthResponseWriter.WriteUptimeAsync).AllowAnonymous();
-        app.MapPrometheusScrapingEndpoint("/metrics").AllowAnonymous();
 
         app.MapGet("/", () => Results.Ok(new { service = serviceName, status = "healthy" }))
             .AllowAnonymous();
