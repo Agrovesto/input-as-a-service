@@ -22,7 +22,7 @@ env:
   ECR_REPOSITORY: agrovesto-dev-input
   APP_NAME: input-api
   DOTNET_VERSION: 8.0.x
-  DOTNET_SDK_VERSION: 8.0.423
+  DOTNET_SDK_VERSION: 10.0.405
   SOLUTION_PATH: Nomaos.InputFinancing.sln
   TEST_PROJECT: tests/Agrovesto.Backend.InputFinancing.Tests/Agrovesto.Backend.InputFinancing.Tests.csproj
   DOTNET_NOLOGO: true
