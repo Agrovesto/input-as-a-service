@@ -189,7 +189,8 @@ public static class NomaosMicroserviceHost
             Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf");
         builder.Services.AddOpenTelemetry()
             .ConfigureResource(resource => resource
-                .AddService(serviceName: serviceName, serviceVersion: serviceVersion)
+                .AddService(serviceName: serviceName, serviceVersion: serviceVersion,
+                    serviceInstanceId: $"{Environment.MachineName}:{Environment.ProcessId}")
                 .AddAttributes(new Dictionary<string, object>
                 {
                     ["deployment.environment.name"] = builder.Environment.EnvironmentName
