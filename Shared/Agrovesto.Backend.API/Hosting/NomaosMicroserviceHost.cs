@@ -203,6 +203,7 @@ public static class NomaosMicroserviceHost
                 .AddAspNetCoreInstrumentation()
                 .AddHttpClientInstrumentation()
                 .AddRuntimeInstrumentation()
+                .AddProcessInstrumentation()
                 .AddMeter(ApplicationUptime.MeterName)
                 .AddOtlpExporter());
 
