@@ -46,10 +46,10 @@ namespace Agrovesto.Backend.Infrastructure.ExternalServices
                 var credentialPath = Path.IsPathRooted(configuredPath)
                     ? configuredPath
                     : Path.Combine(environment.ContentRootPath, configuredPath);
-                if (!File.Exists(credentialPath))
+                if (!System.IO.File.Exists(credentialPath))
                     throw new InvalidOperationException("Google Drive credentials file is not available.");
 
-                using var stream = File.OpenRead(credentialPath);
+                using var stream = System.IO.File.OpenRead(credentialPath);
                 credential = GoogleCredential.FromStream(stream)
                     .CreateScoped(DriveService.Scope.Drive);
             }
