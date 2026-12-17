@@ -197,7 +197,8 @@ public static class NomaosMicroserviceHost
             .WithTracing(tracing => tracing
                 .AddAspNetCoreInstrumentation()
                 .AddHttpClientInstrumentation()
-                .AddSqlClientInstrumentation()
+                .AddRedisInstrumentation(o => o.SetVerboseDatabaseStatements = false)
+                .AddSqlClientInstrumentation(o => o.SetDbStatementForText = false)
                 .AddOtlpExporter())
             .WithMetrics(metrics => metrics
                 .AddAspNetCoreInstrumentation()
