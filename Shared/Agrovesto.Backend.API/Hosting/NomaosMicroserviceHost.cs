@@ -26,6 +26,7 @@ using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using OpenTelemetry.Exporter;
+using OpenTelemetry.Context.Propagation;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
@@ -54,6 +55,9 @@ public static class NomaosMicroserviceHost
 
         var builder = WebApplication.CreateBuilder(args);
         builder.Configuration.AddEnvironmentVariables(prefix: "NOMAOS_");
+        Activity.DefaultIdFormat = ActivityIdFormat.W3C;
+        Activity.ForceDefaultIdFormat = true;
+        Sdk.SetDefaultTextMapPropagator(new TraceContextPropagator());
         var vaultSettings = VaultConfigurationSettings.AddTo(builder, serviceName);
         builder.Services.AddSingleton(new VaultEndpointHealthCheckOptions(
             vaultSettings.Enabled,
@@ -159,13 +163,20 @@ public static class NomaosMicroserviceHost
                     throw new InvalidOperationException("OTEL_LOGS_EXPORTER=otlp requires an OTLP endpoint.");
 
                 var protocol = context.Configuration["OTEL_EXPORTER_OTLP_PROTOCOL"] ?? "grpc";
-                if (!protocol.Equals("grpc", StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("Only grpc OTLP is supported by the shared Alloy endpoint.");
+                var otlpProtocol = protocol.Equals("http/protobuf", StringComparison.OrdinalIgnoreCase)
+                    ? OtlpProtocol.HttpProtobuf
+                    : protocol.Equals("grpc", StringComparison.OrdinalIgnoreCase)
+                        ? OtlpProtocol.Grpc
+                        : throw new InvalidOperationException("Unsupported OTEL_EXPORTER_OTLP_PROTOCOL.");
+
+                if (otlpProtocol == OtlpProtocol.HttpProtobuf &&
+                    !endpoint.TrimEnd('/').EndsWith("/v1/logs", StringComparison.OrdinalIgnoreCase))
+                    endpoint = $"{endpoint.TrimEnd('/')}/v1/logs";
 
                 loggerConfiguration.WriteTo.OpenTelemetry(options =>
                 {
                     options.Endpoint = endpoint;
-                    options.Protocol = OtlpProtocol.Grpc;
+                    options.Protocol = otlpProtocol;
                     options.OnBeginSuppressInstrumentation = OpenTelemetry.SuppressInstrumentationScope.Begin;
                     options.ResourceAttributes = new Dictionary<string, object>
                     {
@@ -238,7 +249,7 @@ public static class NomaosMicroserviceHost
             {
                 tracing
                     // Remove SQL text attributes before any exporter observes the span.
-                    .AddProcessor(new SqlStatementRedactionProcessor())
+                    .AddProcessor(new SensitiveTelemetryProcessor())
                     .AddAspNetCoreInstrumentation(options =>
                     {
                         options.RecordException = false;
@@ -351,12 +362,21 @@ public static class NomaosMicroserviceHost
         return app;
     }
 
-    private sealed class SqlStatementRedactionProcessor : BaseProcessor<Activity>
+    private sealed class SensitiveTelemetryProcessor : BaseProcessor<Activity>
     {
         public override void OnEnd(Activity activity)
         {
-            activity.SetTag("db.query.text", null);
-            activity.SetTag("db.statement", null);
+            foreach (var tag in activity.TagObjects.ToArray())
+            {
+                if (tag.Key is "url.full" or "url.query" or "url.path" or "http.url" or "http.target"
+                    or "db.statement" or "db.query.text" or "db.query.summary"
+                    || tag.Key.StartsWith("http.request.header.", StringComparison.OrdinalIgnoreCase)
+                    || tag.Key.StartsWith("http.response.header.", StringComparison.OrdinalIgnoreCase))
+                {
+                    activity.SetTag(tag.Key, null);
+                }
+            }
+
             base.OnEnd(activity);
         }
     }

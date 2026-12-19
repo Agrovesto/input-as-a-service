@@ -3,7 +3,7 @@
 ########################################
 # STAGE 1 — BUILD
 ########################################
-FROM mcr.microsoft.com/dotnet/sdk:8.0.423-jammy AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0.405-noble AS build
 
 WORKDIR /src
 
@@ -64,7 +64,7 @@ RUN --mount=type=cache,target=/root/.nuget/packages,sharing=locked \
 ########################################
 # STAGE 2 — RUNTIME
 ########################################
-FROM mcr.microsoft.com/dotnet/aspnet:8.0.31-jammy AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:10.0.16-noble AS runtime
 
 ARG COMMIT_SHA=unknown
 ARG BUILD_VERSION=0.0.0
@@ -123,18 +123,20 @@ RUN mkdir -p /app/logs \
 EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
-  CMD port="${ASPNETCORE_URLS:-}"; \
-      if [ -n "$port" ]; then \
-        port="${port%%;*}"; \
-        port="${port##*:}"; \
-      else \
-        port="${ASPNETCORE_HTTP_PORTS:-8080}"; \
-        port="${port%%;*}"; \
+  CMD port="${HEALTHCHECK_PORT:-}"; \
+      if [ -z "$port" ]; then \
+        if [ -n "${ASPNETCORE_URLS:-}" ]; then \
+          endpoint="${ASPNETCORE_URLS%%;*}"; \
+          port="${endpoint##*:}"; \
+          port="${port%%/*}"; \
+        else \
+          port="${ASPNETCORE_HTTP_PORTS:-8080}"; \
+          port="${port%%;*}"; \
+        fi; \
       fi; \
-      port="${port%%/*}"; \
-      case "$port" in *[!0-9]*|'') port=8080 ;; esac; \
-      port="${HEALTHCHECK_PORT:-$port}"; \
-      curl --fail --silent --max-time 4 "http://127.0.0.1:$port/health/live" || exit 1
+      case "$port" in ""|*[!0-9]*) port=8080 ;; esac; \
+      exec curl --fail --silent --show-error --max-time 4 \
+      "http://127.0.0.1:${port}/health/live"
 ########################################
 # NON-ROOT
 ########################################

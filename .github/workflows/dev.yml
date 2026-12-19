@@ -21,8 +21,8 @@ env:
   AWS_REGION: eu-west-1
   ECR_REPOSITORY: agrovesto-dev-input
   APP_NAME: input-api
-  DOTNET_VERSION: 8.0.x
-  DOTNET_SDK_VERSION: 8.0.423
+  DOTNET_VERSION: 10.0.x
+  DOTNET_SDK_VERSION: 10.0.405
   SOLUTION_PATH: Nomaos.InputFinancing.sln
   TEST_PROJECT: tests/Agrovesto.Backend.InputFinancing.Tests/Agrovesto.Backend.InputFinancing.Tests.csproj
   DOTNET_NOLOGO: true
@@ -54,7 +54,6 @@ jobs:
         uses: trufflesecurity/trufflehog@b2b0a92070f206ab7b5a1105d82a7f2f48d92341 # v3.99.0
         with:
           extra_args: --only-verified
-        continue-on-error: true
 
       - name: Trivy repo scan
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
@@ -62,11 +61,11 @@ jobs:
           version: latest
           scan-type: fs
           scan-ref: .
+          trivyignores: .trivyignore.yaml
           scanners: vuln,secret,misconfig
           format: table
           exit-code: "1"
           severity: "HIGH,CRITICAL"
-        continue-on-error: true
 
   # =========================================================================
   # PR: IaC scan (Checkov)
@@ -152,18 +151,17 @@ jobs:
             echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
 
-            # 4. Keep the security gate enforced.
-            if printf '%s\n' "$VULN_OUTPUT" |
-            grep -qiE '(^|[[:space:]])(High|Critical)([[:space:]]|$)'; then
-            echo "::error::High/Critical vulnerable NuGet packages detected. Review the upgrade candidates and advisory URLs above."
-            exit 1
+            # 4. Enforce the NuGet security gate without package-specific suppression.
+            GATE_OUTPUT="$VULN_OUTPUT"
+            if printf '%s\n' "$GATE_OUTPUT" |
+              grep -qiE '(^|[[:space:]])(High|Critical)([[:space:]]|$)'; then
+              echo "::error::High/Critical NuGet vulnerabilities detected. Review the advisories and upgrade candidates above."
+              exit 1
             fi
-
             echo "No High/Critical NuGet findings detected."
-        continue-on-error: true
 
   # =========================================================================
-  # PR: Tests + Coverage + SonarQube SAST
+  # PR: Tests + Coverage (SonarQube Community Build does not support PR analysis)
   # =========================================================================
   sonarqube-sast:
     name: 🧪 Tests + Coverage
@@ -272,6 +270,7 @@ jobs:
       - name: Trivy image scan (gate)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          trivyignores: .trivyignore.yaml
           image-ref: ${{ env.APP_NAME }}:pr-scan
           scanners: vuln
           format: table
@@ -279,12 +278,12 @@ jobs:
           ignore-unfixed: true
           vuln-type: "os,library"
           severity: "HIGH,CRITICAL"
-        continue-on-error: true
 
       - name: Trivy image scan (JSON report)
         if: always()
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          trivyignores: .trivyignore.yaml
           version: latest
           image-ref: ${{ env.APP_NAME }}:pr-scan
           scanners: vuln
@@ -292,7 +291,6 @@ jobs:
           output: trivy-image-report.json
           exit-code: "0"
           severity: "HIGH,CRITICAL"
-        continue-on-error: true
 
       - name: Upload Trivy report
         if: always()
@@ -424,6 +422,7 @@ jobs:
       - name: Trivy scan on pushed image
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          trivyignores: .trivyignore.yaml
           image-ref: ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.short_sha }}
           scanners: vuln
           format: table

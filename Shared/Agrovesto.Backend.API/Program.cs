@@ -33,16 +33,12 @@ using Microsoft.OpenApi.Models;
 using OfficeOpenXml;
 using QuestPDF.Infrastructure;
 using Serilog;
-using SixLabors.ImageSharp;
 using System;
 using System.IdentityModel.Tokens.Jwt;
 using System.Reflection;
 using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
-using VaultSharp;
-using VaultSharp.Extensions.Configuration;
-using VaultSharp.V1.AuthMethods.AppRole;
 
 
 var builder = WebApplication.CreateBuilder(args);
@@ -59,7 +55,7 @@ if (!string.IsNullOrEmpty(logFilePath))
 Log.Logger = logConfig
     .WriteTo.AWSSeriLog(new AWSLoggerConfig
     {
-        LogGroup = "/nomaos/prod/api",
+        LogGroup = $"/nomaos/{builder.Environment.EnvironmentName.ToLowerInvariant()}/api",
         Region = "eu-west-1",
     })
     .CreateLogger();
@@ -68,46 +64,48 @@ builder.Host.UseSerilog();
 
 
 
-//var vaultUrl = "https://dev-vault.agrovesto.com"; //local
+// Load service-scoped Vault configuration using VAULT_ADDR, VAULT_ROLE_ID,
+// VAULT_SECRET_ID, Vault__MountPoint and Vault__SecretPath.
+// In Staging, VaultConfigurationSettings resolves the staging secret path.
+_ = VaultConfigurationSettings.AddTo(builder, "input-financing");
 
-//var roleId = "69d8526c-0bf6-56c8-40cd-8e8b37c213b4"; //local
-//var secretId = "444fa57a-84a9-5665-857d-815d8744e1a5"; //local
+// Validate database configuration loaded from the runtime environment before registering database services.
+var databaseConnectionString =
+    builder.Configuration.GetConnectionString("DefaultConnection");
 
+var databaseConfigured = !string.IsNullOrWhiteSpace(databaseConnectionString);
 
-if (!builder.Environment.IsDevelopment())
+Console.WriteLine(
+    $"Database connection string configured: {databaseConfigured}");
+
+if (!databaseConfigured)
 {
-    var vaultUrl = Environment.GetEnvironmentVariable("VAULT_ADDR");
-    var roleId = Environment.GetEnvironmentVariable("VAULT_ROLE_ID");
-    var secretId = Environment.GetEnvironmentVariable("VAULT_SECRET_ID");
-
-    if (!string.IsNullOrEmpty(roleId) &&
-        !string.IsNullOrEmpty(secretId) &&
-        !string.IsNullOrEmpty(vaultUrl))
-    {
-        ((IConfigurationBuilder)builder.Configuration).AddVaultConfiguration(
-            () => new VaultOptions(
-                vaultUrl,
-                new AppRoleAuthMethodInfo(roleId, secretId),
-                reloadOnChange: true,
-                reloadCheckIntervalSeconds: 60
-            ),
-            "nomaos/prod/appsettings",
-            "kv"
-        );
-    }
+    throw new InvalidOperationException(
+        "ConnectionStrings:DefaultConnection must be configured.");
 }
-// Load AWS Secrets (if configured) into the application's configuration early so services can consume them during registration
-Console.WriteLine($"Loading AWS Secrets... config {builder.Configuration.GetConnectionString("DefaultConnection")}");
+var redisConnectionString = builder.Configuration["Redis:ConnectionString"];
 
-builder.Services.AddStackExchangeRedisCache(options =>
+if (!string.IsNullOrWhiteSpace(redisConnectionString))
 {
-    options.Configuration = builder.Configuration["Redis:ConnectionString"];
-});
+    builder.Services.AddStackExchangeRedisCache(options =>
+    {
+        options.Configuration = redisConnectionString;
+    });
+}
+else if (builder.Environment.IsDevelopment())
+{
+    builder.Services.AddDistributedMemoryCache();
+}
+else
+{
+    throw new InvalidOperationException(
+        "Redis:ConnectionString must be provided by Vault or environment configuration outside Development.");
+}
 
 
 builder.Services.AddDbContext<DataContext>(options =>
     options.UseSqlServer(
-        builder.Configuration.GetConnectionString("DefaultConnection"),
+        databaseConnectionString,
         sqlOptions =>
         {
             sqlOptions.MigrationsAssembly("Agrovesto.Backend.API");
@@ -122,7 +120,7 @@ builder.Services.AddDbContext<DataContext>(options =>
 );
 builder.Services.AddHangfire(config =>
     config.UseSqlServerStorage(
-        builder.Configuration.GetConnectionString("DefaultConnection")));
+        databaseConnectionString));
 
 builder.Services.AddHangfireServer();
 
@@ -257,7 +255,7 @@ builder.Services.AddHealthChecks()
         failureStatus: HealthStatus.Unhealthy,
         tags: new[] { "database", "critical" })
     .AddSqlServer(
-        connectionString: builder.Configuration.GetConnectionString("DefaultConnection"),
+        connectionString: databaseConnectionString,
         name: "SQL Server Database",
         healthQuery: "SELECT 1",
         timeout: TimeSpan.FromSeconds(5),
@@ -304,7 +302,6 @@ builder.Services.AddScoped<SendGridHealthCheck>();
 builder.Services.AddScoped<ApiEndpointHealthCheck>();
 builder.Services.AddScoped<ApplicationComponentHealthCheck>();
 builder.Services.AddEndpointsApiExplorer();
-builder.Services.AddSwaggerGen();
 builder.Services.AddSwaggerGen(option =>
 {
     option.SwaggerDoc("v1", new OpenApiInfo
@@ -349,9 +346,6 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
     options.KnownNetworks.Clear();
     options.KnownProxies.Clear();
 });
-builder.Logging.ClearProviders();
-builder.Logging.AddConsole();
-
 var corsOrigins = builder.Configuration
     .GetValue<string>("CorsOrigins")?
     .Split(",") ?? Array.Empty<string>();
@@ -417,6 +411,20 @@ var customHealthResponseWriter = async (HttpContext context, HealthReport report
 
     await context.Response.WriteAsJsonAsync(result);
 };
+
+// Liveness checks only that the process can serve HTTP. Dependency checks belong
+// to /health/ready and must not cause the container runtime to restart the process.
+app.MapHealthChecks("/health/live", new Microsoft.AspNetCore.Diagnostics.HealthChecks.HealthCheckOptions
+{
+    Predicate = _ => false,
+    ResponseWriter = async (ctx, report) => await customHealthResponseWriter(ctx, report),
+    ResultStatusCodes =
+    {
+        [HealthStatus.Healthy] = StatusCodes.Status200OK,
+        [HealthStatus.Degraded] = StatusCodes.Status200OK,
+        [HealthStatus.Unhealthy] = StatusCodes.Status503ServiceUnavailable
+    }
+});
 
 app.MapHealthChecks("/health", new Microsoft.AspNetCore.Diagnostics.HealthChecks.HealthCheckOptions
 {
