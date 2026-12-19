@@ -41,6 +41,29 @@ namespace Agrovesto.Backend.API.Hosting;
 
 public static class NomaosMicroserviceHost
 {
+    private const string DatabaseMigrationArgument = "--migrate-database";
+
+    public static bool TryGetDatabaseMigrationArguments(
+        string[] args,
+        out string[] applicationArgs)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+
+        if (!args.Contains(DatabaseMigrationArgument, StringComparer.OrdinalIgnoreCase))
+        {
+            applicationArgs = args;
+            return false;
+        }
+
+        applicationArgs = args
+            .Where(argument => !string.Equals(
+                argument,
+                DatabaseMigrationArgument,
+                StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        return true;
+    }
+
     public static WebApplication Build(
         string[] args,
         string serviceName,
@@ -185,6 +208,85 @@ public static class NomaosMicroserviceHost
         app.MapControllers();
 
         return app;
+    }
+
+    /// <summary>
+    /// Applies pending EF Core schema migrations using the same Vault-backed configuration
+    /// and SQL Server connection as the running service. The deployment script invokes this
+    /// in a one-shot container before starting the blue/green candidate.
+    /// </summary>
+    public static async Task ApplyDatabaseMigrationsAsync(
+        string[] args,
+        string serviceName,
+        IEnumerable<string> controllerTypeNames,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+        ArgumentException.ThrowIfNullOrWhiteSpace(serviceName);
+        ArgumentNullException.ThrowIfNull(controllerTypeNames);
+
+        await using var app = Build(args, serviceName, controllerTypeNames);
+        await using var scope = app.Services.CreateAsyncScope();
+        var database = scope.ServiceProvider.GetRequiredService<DataContext>();
+
+        await ApplyPendingDatabaseMigrationsAsync(
+            cancellationToken => database.Database.GetPendingMigrationsAsync(cancellationToken),
+            cancellationToken => database.Database.MigrateAsync(cancellationToken),
+            app.Logger,
+            serviceName,
+            cancellationToken);
+    }
+
+    public static async Task ApplyPendingDatabaseMigrationsAsync(
+        Func<CancellationToken, Task<IEnumerable<string>>> getPendingMigrationsAsync,
+        Func<CancellationToken, Task> migrateAsync,
+        Microsoft.Extensions.Logging.ILogger logger,
+        string serviceName,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(getPendingMigrationsAsync);
+        ArgumentNullException.ThrowIfNull(migrateAsync);
+        ArgumentNullException.ThrowIfNull(logger);
+        ArgumentException.ThrowIfNullOrWhiteSpace(serviceName);
+
+        var pendingMigrations = (await getPendingMigrationsAsync(cancellationToken)).ToArray();
+        if (pendingMigrations.Length == 0)
+        {
+            if (logger.IsEnabled(LogLevel.Information))
+            {
+                logger.LogInformation(
+                    "No pending database migrations for {ServiceName}.",
+                    serviceName);
+            }
+
+            return;
+        }
+
+        if (logger.IsEnabled(LogLevel.Information))
+        {
+            logger.LogInformation(
+                "Applying {MigrationCount} pending database migrations for {ServiceName}: {Migrations}",
+                pendingMigrations.Length,
+                serviceName,
+                pendingMigrations);
+        }
+
+        await migrateAsync(cancellationToken);
+
+        var remainingMigrations = (await getPendingMigrationsAsync(cancellationToken)).ToArray();
+        if (remainingMigrations.Length > 0)
+        {
+            throw new InvalidOperationException(
+                $"Database migration completed with {remainingMigrations.Length} pending migration(s): " +
+                string.Join(", ", remainingMigrations));
+        }
+
+        if (logger.IsEnabled(LogLevel.Information))
+        {
+            logger.LogInformation(
+                "Database migrations completed successfully for {ServiceName}.",
+                serviceName);
+        }
     }
 
     private const string ReadyTag = "ready";

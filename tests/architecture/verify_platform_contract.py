@@ -89,6 +89,34 @@ if dev_workflow.is_file():
     require("coverage" in dev.lower(), "Dev workflow must collect and gate code coverage")
     require("continue-on-error: true" not in dev, "Dev PR quality/security gates must not be fail-soft")
 
+# The staging blue/green deploy must apply schema migrations from the immutable
+# candidate image before starting it or changing the Nginx upstream.
+migration_program = ROOT / "Agrovesto.Backend.InputFinancing.API/Program.cs"
+migration_host = ROOT / "Shared/Agrovesto.Backend.API/Hosting/NomaosMicroserviceHost.cs"
+staging_deploy = ROOT / ".github/scripts/staging-deploy.sh"
+if migration_program.is_file() and migration_host.is_file() and staging_deploy.is_file():
+    program = migration_program.read_text(encoding="utf-8", errors="replace")
+    host = migration_host.read_text(encoding="utf-8", errors="replace")
+    deploy = staging_deploy.read_text(encoding="utf-8", errors="replace")
+    require("TryGetDatabaseMigrationArguments" in program
+            and "ApplyDatabaseMigrationsAsync" in program
+            and 'DatabaseMigrationArgument = "--migrate-database"' in host,
+            "Input API must expose the tested one-shot database migration command")
+    require("GetPendingMigrationsAsync" in host and "MigrateAsync" in host,
+            "One-shot migration command must apply and verify pending EF Core migrations")
+    require("docker run --rm" in deploy and "--network nomaos_data" in deploy
+            and '--env-file "$RUNTIME_ENV_FILE"' in deploy and '"$DEPLOY_IMAGE" --migrate-database' in deploy,
+            "Staging deploy must run migrations from the immutable image on the Vault/SQL data network")
+    migration_command_index = deploy.index('"$DEPLOY_IMAGE" --migrate-database')
+    inactive_slot_removal_index = deploy.index(
+        'docker rm -f "$TARGET_CONTAINER" >/dev/null 2>&1 || true',
+        migration_command_index
+    )
+    require(migration_command_index < inactive_slot_removal_index,
+            "Database migrations must complete before the inactive deployment slot is replaced")
+else:
+    require(False, "One-shot migration entry point or staging deployment script is missing")
+
 if errors:
     print("PLATFORM CONTRACT: FAILED")
     for error in errors:
