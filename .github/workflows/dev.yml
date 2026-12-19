@@ -2,7 +2,7 @@ name: Dev - Scan, Test, Build & Push
 
 on:
   pull_request:
-    branches: [dev]
+    branches: [dev, staging]
   push:
     branches: [dev]
 
@@ -42,7 +42,7 @@ jobs:
   # =========================================================================
   secret-and-fs-scan:
     name: 🔒 Secret & Filesystem Scan
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -73,7 +73,7 @@ jobs:
   iac-scan:
     name: 🧱 Checkov IaC Scan
     needs: secret-and-fs-scan
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -92,7 +92,7 @@ jobs:
   dependency-check:
     name: 📦 Dependency Check
     needs: iac-scan
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -151,34 +151,21 @@ jobs:
             echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
 
-            # 4. Preserve the existing, narrow ImageSharp exception: 3.1.11 is
-            # retained because the patched 3.2+ line requires a commercial key.
-            # No other package or severity is excluded from this blocking gate.
-            GATE_OUTPUT="$(printf '%s\n' "$VULN_OUTPUT" | awk '
-              /^[ \t]*>[ \t]/ {
-                skip = ($0 ~ /^[ \t]*>[ \t]+SixLabors\.ImageSharp[ \t]/) ? 1 : 0
-              }
-              { if (!skip) print }
-            ')"
-
-            if printf '%s\n' "$GATE_OUTPUT" |
-            grep -qiE '(^|[[:space:]])(High|Critical)([[:space:]]|$)'; then
-            echo "::error::High/Critical vulnerable NuGet packages detected. Review the upgrade candidates and advisory URLs above."
-            exit 1
+            # 4. Fail on every High/Critical NuGet finding; no package is allowlisted.
+            if printf '%s\n' "$VULN_OUTPUT" |
+              grep -qiE '(^|[[:space:]])(High|Critical)([[:space:]]|$)'; then
+              echo "::error::High/Critical vulnerable NuGet packages detected. Review the upgrade candidates and advisory URLs above."
+              exit 1
             fi
-
-            if [ "$GATE_OUTPUT" != "$VULN_OUTPUT" ]; then
-            echo "::warning::SixLabors.ImageSharp 3.1.11 is excluded under the existing documented license constraint."
-            fi
-            echo "No other High/Critical NuGet findings detected."
+            echo "No High/Critical vulnerable NuGet packages detected."
 
   # =========================================================================
   # PR: Tests + Coverage + SonarQube SAST
   # =========================================================================
   sonarqube-sast:
-    name: 🧪 Tests + SonarQube SAST
+    name: 🧪 Tests + Coverage (Sonar on dev push)
     needs: dependency-check
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev')
     runs-on: ubuntu-latest
     environment: dev
     timeout-minutes: 50
@@ -206,6 +193,7 @@ jobs:
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
       - uses: actions/setup-java@v4
+        if: github.event_name != 'pull_request'
         with:
           distribution: zulu
           java-version: '17'
@@ -216,16 +204,20 @@ jobs:
           key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/packages.lock.json') }}
           restore-keys: nuget-${{ runner.os }}-
 
-      - name: Install SonarScanner
+      - name: Install .NET coverage tool
         run: |
-          dotnet tool install --global dotnet-sonarscanner
           dotnet tool install --global dotnet-coverage
           echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+
+      - name: Install SonarScanner
+        if: github.event_name != 'pull_request'
+        run: dotnet tool install --global dotnet-sonarscanner
 
       - name: Restore dependencies
         run: dotnet restore "$SOLUTION_PATH"
 
       - name: Validate SonarQube configuration
+        if: github.event_name != 'pull_request'
         run: |
           set -euo pipefail
 
@@ -237,6 +229,7 @@ jobs:
           echo "SonarQube project configured."
 
       - name: SonarQube begin
+        if: github.event_name != 'pull_request'
         run: |
           set -euo pipefail
 
@@ -276,12 +269,13 @@ jobs:
             "dotnet test $TEST_PROJECT -c Release --no-build --blame-hang-timeout 5m --logger trx --results-directory ./coverage"
 
       - name: SonarQube end
-        if: always() && steps.tests.outcome != 'skipped'
+        if: always() && github.event_name != 'pull_request' && steps.tests.outcome != 'skipped'
         run: |
           dotnet sonarscanner end \
             /d:sonar.token="${SONAR_TOKEN}"
 
       - name: Check Sonar Quality Gate
+        if: github.event_name != 'pull_request'
         id: check_quality_gate
         uses: sonarsource/sonarqube-quality-gate-action@cf038b0e0cdecfa9e56c198bbb7d21d751d62c3b # v1.2.0
         timeout-minutes: 5
@@ -291,6 +285,68 @@ jobs:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 
+      - name: Explain SonarQube quality gate conditions
+        if: always() && github.event_name != 'pull_request' && steps.tests.outcome == 'success'
+        env:
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_PROJECT: ${{ secrets.SONAR_PROJECT }}
+        run: |
+          set -euo pipefail
+          report=.sonarqube/out/.sonar/report-task.txt
+          if [[ ! -s "$report" ]]; then
+            echo 'Sonar analysis metadata is unavailable.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          task_url=$(sed -n 's/^ceTaskUrl=//p' "$report")
+          server_url="${SONAR_HOST_URL:-$(sed -n 's/^serverUrl=//p' "$report")}"
+          if [[ -z "$task_url" || -z "$server_url" || -z "$SONAR_TOKEN" ]]; then
+            echo 'Sonar task metadata or API credentials are incomplete.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          task_json=$(curl --fail --silent --show-error --user "$SONAR_TOKEN:" "$task_url")
+          analysis_id=$(jq -r '.task.analysisId // empty' <<< "$task_json")
+          if [[ -z "$analysis_id" ]]; then
+            echo 'Sonar analysis has no completed analysis ID yet.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gate_json=$(curl --fail --silent --show-error --user "$SONAR_TOKEN:" "${server_url%/}/api/qualitygates/project_status?analysisId=$analysis_id")
+          {
+            echo '## SonarQube quality gate conditions'
+            echo ''
+            echo '| Metric | Status | Actual | Required threshold |'
+            echo '|---|---|---:|---:|'
+            jq -r '.projectStatus.conditions[] | "| " + .metricKey + " | " + .status + " | " + (.actualValue // "n/a" | tostring) + " | " + (.errorThreshold // "n/a" | tostring) + " |"' <<< "$gate_json"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          analysis_pr=$(jq -r '.task.pullRequest // empty' <<< "$task_json")
+          analysis_branch=$(jq -r '.task.branch // empty' <<< "$task_json")
+          issue_args=(--data-urlencode "componentKeys=${SONAR_PROJECT}" --data-urlencode "resolved=false" --data-urlencode "inNewCodePeriod=true" --data-urlencode "ps=200")
+          if [[ -n "$analysis_pr" ]]; then
+            issue_args+=(--data-urlencode "pullRequest=$analysis_pr")
+          elif [[ -n "$analysis_branch" ]]; then
+            issue_args+=(--data-urlencode "branch=$analysis_branch")
+          fi
+          issues_json=$(curl --fail --silent --show-error --user "$SONAR_TOKEN:" --get "${server_url%/}/api/issues/search" "${issue_args[@]}")
+          {
+            echo ''
+            echo '## SonarQube issues in the new-code period'
+            jq -r '.issues[]? | "- " + (.type // "ISSUE") + " [" + (.severity // "n/a") + "] " + (.component | split(":") | last) + ":" + ((.line // 0) | tostring) + " — " + .message' <<< "$issues_json"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+          # Report file-level new-code coverage to identify the source files
+          # responsible for failing the 80% new-code coverage gate.
+          measure_args=(--data-urlencode "component=$SONAR_PROJECT" --data-urlencode "metricKeys=new_coverage,new_lines_to_cover,new_uncovered_lines" --data-urlencode "qualifiers=FIL" --data-urlencode "ps=500")
+          if [[ -n "$analysis_branch" ]]; then
+            measure_args+=(--data-urlencode "branch=$analysis_branch")
+          fi
+          measures_json=$(curl --fail --silent --show-error --user "$SONAR_TOKEN:" --get "${server_url%/}/api/measures/component_tree" "${measure_args[@]}")
+          {
+            echo ''
+            echo '## SonarQube new-code coverage by file'
+            echo '| File | New lines to cover | New uncovered lines | New coverage (%) |'
+            echo '|---|---:|---:|---:|'
+            jq -r '.components[]? | . as $file | (.measures // []) as $measures | ([ $measures[]? | select(.metric == "new_lines_to_cover") | .value ] | first // "0") as $total | ([ $measures[]? | select(.metric == "new_uncovered_lines") | .value ] | first // "0") as $uncovered | ([ $measures[]? | select(.metric == "new_coverage") | .value ] | first // "n/a") as $coverage | select(($total | tonumber) > 0) | "| " + ($file.path // $file.name) + " | " + ($total|tostring) + " | " + ($uncovered|tostring) + " | " + ($coverage|tostring) + " |"' <<< "$measures_json"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Publish test results
         if: always() && steps.tests.outcome != 'skipped'
         uses: dorny/test-reporter@v1
@@ -366,6 +422,7 @@ jobs:
   # =========================================================================
   build-and-push:
     name: 🚀 Build & Push to ECR (dev account)
+    needs: sonarqube-sast
 
     if: >-
       ${{
