@@ -17,26 +17,26 @@ namespace Agrovesto.Backend.Infrastructure.Logic.Services
             if (request.Duration <= 0)
             {
                 throw new ArgumentOutOfRangeException(
-                    nameof(request.Duration),
+                    nameof(request),
                     "Repayment duration must be greater than zero.");
             }
 
             if (!request.StartDate.HasValue)
             {
-                throw new ArgumentException("A repayment start date is required.", nameof(request.StartDate));
+                throw new ArgumentException("A repayment start date is required.", nameof(request));
             }
 
             if (request.TotalAmount < 0)
             {
                 throw new ArgumentOutOfRangeException(
-                    nameof(request.TotalAmount),
+                    nameof(request),
                     "Repayment amount cannot be negative.");
             }
 
             if (request.Frequency == RepaymentFrequency.NA)
             {
                 throw new ArgumentOutOfRangeException(
-                    nameof(request.Frequency),
+                    nameof(request),
                     "A repayment frequency must be selected.");
             }
 
