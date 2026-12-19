@@ -320,7 +320,7 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
           analysis_pr=$(jq -r '.task.pullRequest // empty' <<< "$task_json")
           analysis_branch=$(jq -r '.task.branch // empty' <<< "$task_json")
-          issue_args=(--data-urlencode "componentKeys=${SONAR_PROJECT}" --data-urlencode "resolved=false" --data-urlencode "sinceLeakPeriod=true" --data-urlencode "ps=100")
+          issue_args=(--data-urlencode "componentKeys=${SONAR_PROJECT}" --data-urlencode "resolved=false" --data-urlencode "inNewCodePeriod=true" --data-urlencode "ps=200")
           if [[ -n "$analysis_pr" ]]; then
             issue_args+=(--data-urlencode "pullRequest=$analysis_pr")
           elif [[ -n "$analysis_branch" ]]; then
@@ -331,6 +331,21 @@ jobs:
             echo ''
             echo '## SonarQube issues in the new-code period'
             jq -r '.issues[]? | "- " + (.type // "ISSUE") + " [" + (.severity // "n/a") + "] " + (.component | split(":") | last) + ":" + ((.line // 0) | tostring) + " — " + .message' <<< "$issues_json"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+          # Report file-level new-code coverage to identify the source files
+          # responsible for failing the 80% new-code coverage gate.
+          measure_args=(--data-urlencode "component=$SONAR_PROJECT" --data-urlencode "metricKeys=new_coverage,new_lines_to_cover,new_uncovered_lines" --data-urlencode "qualifiers=FIL" --data-urlencode "ps=500")
+          if [[ -n "$analysis_branch" ]]; then
+            measure_args+=(--data-urlencode "branch=$analysis_branch")
+          fi
+          measures_json=$(curl --fail --silent --show-error --user "$SONAR_TOKEN:" --get "${server_url%/}/api/measures/component_tree" "${measure_args[@]}")
+          {
+            echo ''
+            echo '## SonarQube new-code coverage by file'
+            echo '| File | New lines to cover | New uncovered lines | New coverage (%) |'
+            echo '|---|---:|---:|---:|'
+            jq -r '.components[]? | . as $file | (.measures // []) as $measures | ([ $measures[]? | select(.metric == "new_lines_to_cover") | .value ] | first // "0") as $total | ([ $measures[]? | select(.metric == "new_uncovered_lines") | .value ] | first // "0") as $uncovered | ([ $measures[]? | select(.metric == "new_coverage") | .value ] | first // "n/a") as $coverage | select(($total | tonumber) > 0) | "| " + ($file.path // $file.name) + " | " + ($total|tostring) + " | " + ($uncovered|tostring) + " | " + ($coverage|tostring) + " |"' <<< "$measures_json"
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Publish test results
         if: always() && steps.tests.outcome != 'skipped'
