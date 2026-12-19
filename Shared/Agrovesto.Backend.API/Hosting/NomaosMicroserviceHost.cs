@@ -6,6 +6,7 @@ using Agrovesto.Backend.Infrastructure;
 using Agrovesto.Backend.Infrastructure.DB;
 using Agrovesto.Backend.Infrastructure.Entities.Common;
 using Agrovesto.Backend.Infrastructure.ExternalServices.Outbox;
+using Agrovesto.Backend.Infrastructure.ExternalServices.BGService;
 using Agrovesto.Backend.Infrastructure.Logic.Services;
 using Amazon.Extensions.NETCore.Setup;
 using Amazon.Rekognition;
@@ -89,6 +90,7 @@ public static class NomaosMicroserviceHost
 
         ConfigureAuthentication(builder);
 
+        builder.Services.AddSingleton<IBackgroundTaskQueue, BackgroundTaskQueue>();
         builder.Services.AddAppServices(builder.Configuration);
         builder.Services.RemoveAll<ILogService>();
         builder.Services.AddSingleton<ILogService, StructuredApplicationLogService>();
