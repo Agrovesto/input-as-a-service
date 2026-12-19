@@ -235,8 +235,17 @@ public static class NomaosMicroserviceHost
             .WithTracing(tracing =>
             {
                 tracing
-                    .AddAspNetCoreInstrumentation(options => options.RecordException = false)
-                    .AddHttpClientInstrumentation(options => options.RecordException = false)
+                    .AddAspNetCoreInstrumentation(options =>
+                    {
+                        options.RecordException = false;
+                        options.Filter = context => !IsTelemetryExcludedPath(context.Request.Path);
+                    })
+                    .AddHttpClientInstrumentation(options =>
+                    {
+                        options.RecordException = false;
+                        options.FilterHttpRequestMessage = request =>
+                            !IsTelemetryExcludedPath(request.RequestUri?.AbsolutePath);
+                    })
                     .AddSqlClientInstrumentation(options =>
                     {
                         options.SetDbStatementForText = false;
@@ -299,6 +308,8 @@ public static class NomaosMicroserviceHost
 
         app.UseSerilogRequestLogging(options =>
         {
+            // Do not put raw URL paths (which can contain identifiers) into request logs.
+            options.MessageTemplate = "HTTP {RequestMethod} responded {StatusCode} in {Elapsed:0.0000} ms";
             options.GetLevel = (context, _, exception) =>
             {
                 if (context.Request.Path.StartsWithSegments("/health", StringComparison.OrdinalIgnoreCase))
@@ -338,6 +349,17 @@ public static class NomaosMicroserviceHost
         app.MapControllers();
 
         return app;
+    }
+
+    private static bool IsTelemetryExcludedPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return false;
+
+        return path.Equals("/health", StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith("/health/", StringComparison.OrdinalIgnoreCase)
+            || path.Equals("/swagger", StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith("/swagger/", StringComparison.OrdinalIgnoreCase);
     }
 
     private static HealthCheckOptions CreateHealthCheckOptions(
