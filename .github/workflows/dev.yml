@@ -42,7 +42,7 @@ jobs:
   # =========================================================================
   secret-and-fs-scan:
     name: 🔒 Secret & Filesystem Scan
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -73,7 +73,7 @@ jobs:
   iac-scan:
     name: 🧱 Checkov IaC Scan
     needs: secret-and-fs-scan
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -92,7 +92,7 @@ jobs:
   dependency-check:
     name: 📦 Dependency Check
     needs: iac-scan
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -163,9 +163,9 @@ jobs:
   # PR: Tests + Coverage + SonarQube SAST
   # =========================================================================
   sonarqube-sast:
-    name: 🧪 Tests + SonarQube SAST
+    name: 🧪 Tests + Coverage (Sonar on dev push)
     needs: dependency-check
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev')
     runs-on: ubuntu-latest
     environment: dev
     timeout-minutes: 50
@@ -193,6 +193,7 @@ jobs:
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
       - uses: actions/setup-java@v4
+        if: github.event_name != 'pull_request'
         with:
           distribution: zulu
           java-version: '17'
@@ -203,17 +204,20 @@ jobs:
           key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/packages.lock.json') }}
           restore-keys: nuget-${{ runner.os }}-
 
-      - name: Install SonarScanner
-        if: github.event_name != 'pull_request'
+      - name: Install .NET coverage tool
         run: |
-          dotnet tool install --global dotnet-sonarscanner
           dotnet tool install --global dotnet-coverage
           echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+
+      - name: Install SonarScanner
+        if: github.event_name != 'pull_request'
+        run: dotnet tool install --global dotnet-sonarscanner
 
       - name: Restore dependencies
         run: dotnet restore "$SOLUTION_PATH"
 
       - name: Validate SonarQube configuration
+        if: github.event_name != 'pull_request'
         run: |
           set -euo pipefail
 
@@ -282,7 +286,7 @@ jobs:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 
       - name: Explain SonarQube quality gate conditions
-        if: always() && steps.tests.outcome == 'success'
+        if: always() && github.event_name != 'pull_request' && steps.tests.outcome == 'success'
         env:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
@@ -403,6 +407,7 @@ jobs:
   # =========================================================================
   build-and-push:
     name: 🚀 Build & Push to ECR (dev account)
+    needs: sonarqube-sast
 
     if: >-
       ${{
