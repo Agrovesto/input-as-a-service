@@ -7,6 +7,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.AspNetCore.Http;
 using Serilog.Events;
 using System.Reflection;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.Extensions.Options;
 
 namespace Agrovesto.Backend.InputFinancing.Tests;
 
@@ -33,6 +35,51 @@ public sealed class NomaosMicroserviceHostTests
         Assert.Contains("health/ready", routes);
         Assert.Contains("health", routes);
         Assert.Contains("health/uptime", routes);
+    }
+
+    [Fact]
+    public void Build_FromCommandLineArguments_RegistersTheHost()
+    {
+        var args = new[]
+        {
+            "--environment=Development",
+            "--Jwt:Key=" + new string('k', 64),
+            "--Jwt:Issuer=input-financing-tests",
+            "--Jwt:Audience=input-financing-tests"
+        };
+
+        using var app = NomaosMicroserviceHost.Build(
+            args,
+            "input-financing",
+            []);
+
+        Assert.Contains("health/live", GetRoutePatterns(app));
+        Assert.Contains("health/ready", GetRoutePatterns(app));
+    }
+
+    [Fact]
+    public void Build_ConfiguresJwtIssuerAudienceLifetimeAndSigningKeyValidation()
+    {
+        var builder = CreateBuilder("Development");
+
+        using var app = NomaosMicroserviceHost.Build(
+            builder,
+            "input-financing",
+            []);
+
+        var options = app.Services
+            .GetRequiredService<IOptionsMonitor<JwtBearerOptions>>()
+            .Get(JwtBearerDefaults.AuthenticationScheme);
+
+        Assert.True(options.TokenValidationParameters.ValidateIssuer);
+        Assert.True(options.TokenValidationParameters.ValidateAudience);
+        Assert.True(options.TokenValidationParameters.ValidateLifetime);
+        Assert.True(options.TokenValidationParameters.ValidateIssuerSigningKey);
+        Assert.Equal("input-financing-tests", options.TokenValidationParameters.ValidIssuer);
+        Assert.Equal("input-financing-tests", options.TokenValidationParameters.ValidAudience);
+        Assert.Equal("Roles", options.TokenValidationParameters.RoleClaimType);
+        Assert.NotNull(options.TokenValidationParameters.IssuerSigningKey);
+        Assert.NotNull(options.Events.OnTokenValidated);
     }
 
     [Fact]

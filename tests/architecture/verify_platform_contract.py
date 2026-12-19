@@ -98,8 +98,10 @@ if migration_program.is_file() and migration_host.is_file() and staging_deploy.i
     program = migration_program.read_text(encoding="utf-8", errors="replace")
     host = migration_host.read_text(encoding="utf-8", errors="replace")
     deploy = staging_deploy.read_text(encoding="utf-8", errors="replace")
-    require("--migrate-database" in program and "ApplyDatabaseMigrationsAsync" in program,
-            "Input API must expose the one-shot database migration command")
+    require("TryGetDatabaseMigrationArguments" in program
+            and "ApplyDatabaseMigrationsAsync" in program
+            and 'DatabaseMigrationArgument = "--migrate-database"' in host,
+            "Input API must expose the tested one-shot database migration command")
     require("GetPendingMigrationsAsync" in host and "MigrateAsync" in host,
             "One-shot migration command must apply and verify pending EF Core migrations")
     require("docker run --rm" in deploy and "--network nomaos_data" in deploy

@@ -41,6 +41,29 @@ namespace Agrovesto.Backend.API.Hosting;
 
 public static class NomaosMicroserviceHost
 {
+    private const string DatabaseMigrationArgument = "--migrate-database";
+
+    public static bool TryGetDatabaseMigrationArguments(
+        string[] args,
+        out string[] applicationArgs)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+
+        if (!args.Contains(DatabaseMigrationArgument, StringComparer.OrdinalIgnoreCase))
+        {
+            applicationArgs = args;
+            return false;
+        }
+
+        applicationArgs = args
+            .Where(argument => !string.Equals(
+                argument,
+                DatabaseMigrationArgument,
+                StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        return true;
+    }
+
     public static WebApplication Build(
         string[] args,
         string serviceName,
@@ -206,30 +229,51 @@ public static class NomaosMicroserviceHost
         await using var scope = app.Services.CreateAsyncScope();
         var database = scope.ServiceProvider.GetRequiredService<DataContext>();
 
-        var pendingMigrations = (await database.Database
-            .GetPendingMigrationsAsync(cancellationToken))
-            .ToArray();
+        await ApplyPendingDatabaseMigrationsAsync(
+            cancellationToken => database.Database.GetPendingMigrationsAsync(cancellationToken),
+            cancellationToken => database.Database.MigrateAsync(cancellationToken),
+            app.Logger,
+            serviceName,
+            cancellationToken);
+    }
 
+    public static async Task ApplyPendingDatabaseMigrationsAsync(
+        Func<CancellationToken, Task<IEnumerable<string>>> getPendingMigrationsAsync,
+        Func<CancellationToken, Task> migrateAsync,
+        Microsoft.Extensions.Logging.ILogger logger,
+        string serviceName,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(getPendingMigrationsAsync);
+        ArgumentNullException.ThrowIfNull(migrateAsync);
+        ArgumentNullException.ThrowIfNull(logger);
+        ArgumentException.ThrowIfNullOrWhiteSpace(serviceName);
+
+        var pendingMigrations = (await getPendingMigrationsAsync(cancellationToken)).ToArray();
         if (pendingMigrations.Length == 0)
         {
-            app.Logger.LogInformation(
-                "No pending database migrations for {ServiceName}.",
-                serviceName);
+            if (logger.IsEnabled(LogLevel.Information))
+            {
+                logger.LogInformation(
+                    "No pending database migrations for {ServiceName}.",
+                    serviceName);
+            }
+
             return;
         }
 
-        app.Logger.LogInformation(
-            "Applying {MigrationCount} pending database migrations for {ServiceName}: {Migrations}",
-            pendingMigrations.Length,
-            serviceName,
-            pendingMigrations);
+        if (logger.IsEnabled(LogLevel.Information))
+        {
+            logger.LogInformation(
+                "Applying {MigrationCount} pending database migrations for {ServiceName}: {Migrations}",
+                pendingMigrations.Length,
+                serviceName,
+                pendingMigrations);
+        }
 
-        await database.Database.MigrateAsync(cancellationToken);
+        await migrateAsync(cancellationToken);
 
-        var remainingMigrations = (await database.Database
-            .GetPendingMigrationsAsync(cancellationToken))
-            .ToArray();
-
+        var remainingMigrations = (await getPendingMigrationsAsync(cancellationToken)).ToArray();
         if (remainingMigrations.Length > 0)
         {
             throw new InvalidOperationException(
@@ -237,9 +281,12 @@ public static class NomaosMicroserviceHost
                 string.Join(", ", remainingMigrations));
         }
 
-        app.Logger.LogInformation(
-            "Database migrations completed successfully for {ServiceName}.",
-            serviceName);
+        if (logger.IsEnabled(LogLevel.Information))
+        {
+            logger.LogInformation(
+                "Database migrations completed successfully for {ServiceName}.",
+                serviceName);
+        }
     }
 
     private const string ReadyTag = "ready";
