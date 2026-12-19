@@ -31,6 +31,8 @@ using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 using Serilog;
 using Serilog.Events;
+using System.Diagnostics;
+using OpenTelemetry;
 using Serilog.Formatting.Json;
 using Serilog.Sinks.OpenTelemetry;
 using System.IdentityModel.Tokens.Jwt;
@@ -235,6 +237,8 @@ public static class NomaosMicroserviceHost
             .WithTracing(tracing =>
             {
                 tracing
+                    // Remove SQL text attributes before any exporter observes the span.
+                    .AddProcessor(new SqlStatementRedactionProcessor())
                     .AddAspNetCoreInstrumentation(options =>
                     {
                         options.RecordException = false;
@@ -246,11 +250,7 @@ public static class NomaosMicroserviceHost
                         options.FilterHttpRequestMessage = request =>
                             !IsTelemetryExcludedPath(request.RequestUri?.AbsolutePath);
                     })
-                    .AddSqlClientInstrumentation(options =>
-                    {
-                        options.SetDbStatementForText = false;
-                        options.RecordException = false;
-                    });
+                    .AddSqlClientInstrumentation(options => options.RecordException = false);
 
                 if (string.Equals(builder.Configuration["OTEL_TRACES_EXPORTER"], "otlp", StringComparison.OrdinalIgnoreCase))
                     tracing.AddOtlpExporter();
@@ -349,6 +349,16 @@ public static class NomaosMicroserviceHost
         app.MapControllers();
 
         return app;
+    }
+
+    private sealed class SqlStatementRedactionProcessor : BaseProcessor<Activity>
+    {
+        public override void OnEnd(Activity activity)
+        {
+            activity.SetTag("db.query.text", null);
+            activity.SetTag("db.statement", null);
+            base.OnEnd(activity);
+        }
     }
 
     private static bool IsTelemetryExcludedPath(string? path)
