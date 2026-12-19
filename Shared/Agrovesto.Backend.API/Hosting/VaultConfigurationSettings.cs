@@ -116,11 +116,19 @@ public sealed record VaultConfigurationSettings(
             : configuredPath.Trim('/');
 
         var mountPrefix = $"{mountPoint}/";
-        var logicalPath = fullPath.Equals(mountPoint, StringComparison.OrdinalIgnoreCase)
-            ? string.Empty
-            : fullPath.StartsWith(mountPrefix, StringComparison.OrdinalIgnoreCase)
-                ? fullPath[mountPrefix.Length..]
-                : fullPath;
+        string logicalPath;
+        if (fullPath.Equals(mountPoint, StringComparison.OrdinalIgnoreCase))
+        {
+            logicalPath = string.Empty;
+        }
+        else if (fullPath.StartsWith(mountPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            logicalPath = fullPath[mountPrefix.Length..];
+        }
+        else
+        {
+            logicalPath = fullPath;
+        }
 
         if (string.IsNullOrWhiteSpace(logicalPath))
         {
