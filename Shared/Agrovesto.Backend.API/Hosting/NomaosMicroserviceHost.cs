@@ -25,12 +25,16 @@ using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
 using Microsoft.AspNetCore.Mvc.Controllers;
+using OpenTelemetry.Exporter;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 using Serilog;
 using Serilog.Events;
+using System.Diagnostics;
+using OpenTelemetry;
 using Serilog.Formatting.Json;
+using Serilog.Sinks.OpenTelemetry;
 using System.IdentityModel.Tokens.Jwt;
 using System.Reflection;
 using System.Security.Claims;
@@ -134,13 +138,44 @@ public static class NomaosMicroserviceHost
         builder.Services.RemoveAll<ILogService>();
         builder.Services.AddSingleton<ILogService, StructuredApplicationLogService>();
         builder.Logging.ClearProviders();
-        builder.Host.UseSerilog((context, _, loggerConfiguration) => loggerConfiguration
-            .MinimumLevel.Information()
-            .Enrich.FromLogContext()
-            .Enrich.WithProperty("service_name", serviceName)
-            .Enrich.WithProperty("service_environment", context.HostingEnvironment.EnvironmentName)
-            .Enrich.With(new ActivityTraceEnricher())
-            .WriteTo.Console(new JsonFormatter(renderMessage: true)));
+        var telemetryServiceName = builder.Configuration["OTEL_SERVICE_NAME"] ?? serviceName;
+        builder.Host.UseSerilog((context, _, loggerConfiguration) =>
+        {
+            loggerConfiguration
+                .MinimumLevel.Information()
+                .Enrich.FromLogContext()
+                .Enrich.WithProperty("service_name", telemetryServiceName)
+                .Enrich.WithProperty("service_environment", context.HostingEnvironment.EnvironmentName)
+                .Enrich.With(new ActivityTraceEnricher())
+                .WriteTo.Console(new JsonFormatter(renderMessage: true));
+
+            // Dev keeps a single stdout -> Alloy path. Production ECS tasks use
+            // OTLP logs because the production service task has no awslogs driver.
+            if (string.Equals(context.Configuration["OTEL_LOGS_EXPORTER"], "otlp", StringComparison.OrdinalIgnoreCase))
+            {
+                var endpoint = context.Configuration["OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"]
+                    ?? context.Configuration["OTEL_EXPORTER_OTLP_ENDPOINT"];
+                if (string.IsNullOrWhiteSpace(endpoint))
+                    throw new InvalidOperationException("OTEL_LOGS_EXPORTER=otlp requires an OTLP endpoint.");
+
+                var protocol = context.Configuration["OTEL_EXPORTER_OTLP_PROTOCOL"] ?? "grpc";
+                if (!protocol.Equals("grpc", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Only grpc OTLP is supported by the shared Alloy endpoint.");
+
+                loggerConfiguration.WriteTo.OpenTelemetry(options =>
+                {
+                    options.Endpoint = endpoint;
+                    options.Protocol = OtlpProtocol.Grpc;
+                    options.OnBeginSuppressInstrumentation = OpenTelemetry.SuppressInstrumentationScope.Begin;
+                    options.ResourceAttributes = new Dictionary<string, object>
+                    {
+                        ["service.name"] = telemetryServiceName,
+                        ["service.namespace"] = "agrovesto",
+                        ["deployment.environment.name"] = context.HostingEnvironment.EnvironmentName
+                    };
+                });
+            }
+        });
         builder.Services.RemoveAll<IHostedService>();
         builder.Services.Configure<OutboxOptions>(builder.Configuration.GetSection("Outbox"));
         builder.Services.PostConfigure<OutboxOptions>(options => options.Source = serviceName);
@@ -187,22 +222,50 @@ public static class NomaosMicroserviceHost
         var serviceVersion = Assembly.GetEntryAssembly()?.GetName().Version?.ToString() ?? "unknown";
         builder.Services.AddOpenTelemetry()
             .ConfigureResource(resource => resource
-                .AddService(serviceName: serviceName, serviceVersion: serviceVersion)
+                .AddEnvironmentVariableDetector()
+                .AddService(
+                    serviceName: telemetryServiceName,
+                    serviceNamespace: "agrovesto",
+                    serviceVersion: serviceVersion,
+                    serviceInstanceId: $"{Environment.MachineName}:{Environment.ProcessId}")
                 .AddAttributes(new Dictionary<string, object>
                 {
-                    ["deployment.environment.name"] = builder.Environment.EnvironmentName
+                    ["deployment.environment"] = builder.Environment.EnvironmentName,
+                    ["deployment.environment.name"] = builder.Environment.EnvironmentName,
+                    ["host.name"] = Environment.MachineName
                 }))
-            .WithTracing(tracing => tracing
-                .AddAspNetCoreInstrumentation()
-                .AddHttpClientInstrumentation()
-                .AddSqlClientInstrumentation()
-                .AddOtlpExporter())
-            .WithMetrics(metrics => metrics
-                .AddAspNetCoreInstrumentation()
-                .AddHttpClientInstrumentation()
-                .AddRuntimeInstrumentation()
-                .AddMeter(ApplicationUptime.MeterName)
-                .AddPrometheusExporter());
+            .WithTracing(tracing =>
+            {
+                tracing
+                    // Remove SQL text attributes before any exporter observes the span.
+                    .AddProcessor(new SqlStatementRedactionProcessor())
+                    .AddAspNetCoreInstrumentation(options =>
+                    {
+                        options.RecordException = false;
+                        options.Filter = context => !IsTelemetryExcludedPath(context.Request.Path);
+                    })
+                    .AddHttpClientInstrumentation(options =>
+                    {
+                        options.RecordException = false;
+                        options.FilterHttpRequestMessage = request =>
+                            !IsTelemetryExcludedPath(request.RequestUri?.AbsolutePath);
+                    })
+                    .AddSqlClientInstrumentation(options => options.RecordException = false);
+
+                if (string.Equals(builder.Configuration["OTEL_TRACES_EXPORTER"], "otlp", StringComparison.OrdinalIgnoreCase))
+                    tracing.AddOtlpExporter();
+            })
+            .WithMetrics(metrics =>
+            {
+                metrics
+                    .AddAspNetCoreInstrumentation()
+                    .AddHttpClientInstrumentation()
+                    .AddRuntimeInstrumentation()
+                    .AddMeter(ApplicationUptime.MeterName);
+
+                if (string.Equals(builder.Configuration["OTEL_METRICS_EXPORTER"], "otlp", StringComparison.OrdinalIgnoreCase))
+                    metrics.AddOtlpExporter();
+            });
 
         builder.Services.AddControllers()
             .AddApplicationPart(typeof(BaseController).Assembly)
@@ -245,6 +308,8 @@ public static class NomaosMicroserviceHost
 
         app.UseSerilogRequestLogging(options =>
         {
+            // Do not put raw URL paths (which can contain identifiers) into request logs.
+            options.MessageTemplate = "HTTP {RequestMethod} responded {StatusCode} in {Elapsed:0.0000} ms";
             options.GetLevel = (context, _, exception) =>
             {
                 if (context.Request.Path.StartsWithSegments("/health", StringComparison.OrdinalIgnoreCase))
@@ -278,13 +343,33 @@ public static class NomaosMicroserviceHost
             CreateHealthCheckOptions(check => check.Tags.Contains("ready"))).AllowAnonymous();
         app.MapHealthChecks("/health", CreateHealthCheckOptions()).AllowAnonymous();
         app.MapGet("/health/uptime", HealthResponseWriter.WriteUptimeAsync).AllowAnonymous();
-        app.MapPrometheusScrapingEndpoint("/metrics").AllowAnonymous();
 
         app.MapGet("/", () => Results.Ok(new { service = serviceName, status = "healthy" }))
             .AllowAnonymous();
         app.MapControllers();
 
         return app;
+    }
+
+    private sealed class SqlStatementRedactionProcessor : BaseProcessor<Activity>
+    {
+        public override void OnEnd(Activity activity)
+        {
+            activity.SetTag("db.query.text", null);
+            activity.SetTag("db.statement", null);
+            base.OnEnd(activity);
+        }
+    }
+
+    private static bool IsTelemetryExcludedPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return false;
+
+        return path.Equals("/health", StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith("/health/", StringComparison.OrdinalIgnoreCase)
+            || path.Equals("/swagger", StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith("/swagger/", StringComparison.OrdinalIgnoreCase);
     }
 
     private static HealthCheckOptions CreateHealthCheckOptions(
