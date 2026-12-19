@@ -62,7 +62,7 @@ public sealed class ActivityTraceEnricherTests
         return new LogEvent(
             DateTimeOffset.UtcNow,
             LogEventLevel.Information,
-            exception: null,
+            null,
             template,
             Array.Empty<LogEventProperty>());
     }
