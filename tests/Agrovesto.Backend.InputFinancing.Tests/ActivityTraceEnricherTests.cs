@@ -2,6 +2,7 @@ using Agrovesto.Backend.API.Hosting;
 using Moq;
 using Serilog.Core;
 using Serilog.Events;
+using Serilog.Parsing;
 using System.Diagnostics;
 
 namespace Agrovesto.Backend.InputFinancing.Tests;
