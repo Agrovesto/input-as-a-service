@@ -2,7 +2,9 @@
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Configuration;
 using VaultSharp.Extensions.Configuration;
+using VaultSharp.V1.AuthMethods;
 using VaultSharp.V1.AuthMethods.AppRole;
+using Agrovesto.Backend.API.Vault;
 
 namespace Agrovesto.Backend.API.Hosting;
 
@@ -16,7 +18,11 @@ public sealed record VaultConfigurationSettings(
     string SecretPath,
     string? Address,
     string? RoleId,
-    string? SecretId)
+    string? SecretId,
+    string AuthMethod = "approle",
+    string? AwsRole = null,
+    string? AwsRegion = null,
+    string? AwsIamServerId = null)
 {
     public static VaultConfigurationSettings Resolve(
         IConfiguration configuration,
@@ -100,6 +106,22 @@ public sealed record VaultConfigurationSettings(
             configuration["VAULT_ADDR"]
             ?? configuration["Vault:Address"];
 
+        var authMethod = (
+            configuration["VAULT_AUTH_METHOD"]
+            ?? configuration["Vault:AuthMethod"]
+            ?? "approle").Trim().ToLowerInvariant();
+        var awsRole =
+            configuration["VAULT_AWS_ROLE"]
+            ?? configuration["Vault:AwsRole"]
+            ?? resolvedServiceName;
+        var awsRegion =
+            configuration["VAULT_AWS_REGION"]
+            ?? configuration["Vault:AwsRegion"]
+            ?? configuration["AWS_REGION"];
+        var awsIamServerId =
+            configuration["VAULT_AWS_IAM_SERVER_ID"]
+            ?? configuration["Vault:AwsIamServerId"];
+
         var roleId =
             configuration["VAULT_ROLE_ID"]
             ?? configuration["Vault:RoleId"];
@@ -108,30 +130,30 @@ public sealed record VaultConfigurationSettings(
             configuration["VAULT_SECRET_ID"]
             ?? configuration["Vault:SecretId"];
 
+        if (authMethod is not ("approle" or "aws"))
+            throw new InvalidOperationException("Vault:AuthMethod must be either 'approle' or 'aws'.");
+
         if (enabled)
         {
             if (string.IsNullOrWhiteSpace(address))
-            {
-                throw new InvalidOperationException(
-                    "Vault is enabled, but VAULT_ADDR (or Vault:Address) is not configured.");
-            }
+                throw new InvalidOperationException("Vault is enabled, but VAULT_ADDR (or Vault:Address) is not configured.");
 
-            if (string.IsNullOrWhiteSpace(roleId)
-                || string.IsNullOrWhiteSpace(secretId))
+            if (authMethod == "aws")
             {
-                throw new InvalidOperationException(
-                    "Vault AppRole is enabled, but VAULT_ROLE_ID and VAULT_SECRET_ID are not configured.");
+                if (string.IsNullOrWhiteSpace(awsRole))
+                    throw new InvalidOperationException("VAULT_AWS_ROLE (or Vault:AwsRole) is required for AWS IAM authentication.");
+                if (string.IsNullOrWhiteSpace(awsRegion))
+                    throw new InvalidOperationException("VAULT_AWS_REGION (or AWS_REGION) is required for AWS IAM authentication.");
+                if (string.IsNullOrWhiteSpace(awsIamServerId))
+                    throw new InvalidOperationException("VAULT_AWS_IAM_SERVER_ID is required for AWS IAM authentication.");
             }
+            else if (string.IsNullOrWhiteSpace(roleId) || string.IsNullOrWhiteSpace(secretId))
+                throw new InvalidOperationException("Vault AppRole is enabled, but VAULT_ROLE_ID and VAULT_SECRET_ID are not configured.");
         }
 
         return new VaultConfigurationSettings(
-            enabled,
-            resolvedServiceName,
-            mountPoint,
-            logicalPath,
-            address,
-            roleId,
-            secretId);
+            enabled, resolvedServiceName, mountPoint, logicalPath, address, roleId, secretId,
+            authMethod, awsRole, awsRegion, awsIamServerId);
     }
 
     public static VaultConfigurationSettings AddTo(
@@ -148,16 +170,14 @@ public sealed record VaultConfigurationSettings(
             return settings;
         }
 
+        IAuthMethodInfo authMethod = settings.AuthMethod.Equals("aws", StringComparison.OrdinalIgnoreCase)
+            ? VaultAwsIamAuth.Create(settings.Address!, settings.AwsRole!, settings.AwsRegion!, settings.AwsIamServerId!)
+            : new AppRoleAuthMethodInfo(settings.RoleId!, settings.SecretId!);
+
         ((IConfigurationBuilder)builder.Configuration).AddVaultConfiguration(
-            () => new VaultOptions(
-                settings.Address!,
-                new AppRoleAuthMethodInfo(
-                    settings.RoleId!,
-                    settings.SecretId!),
-                reloadOnChange: true,
-                reloadCheckIntervalSeconds: 60),
-            settings.SecretPath,
-            settings.MountPoint);
+            () => new VaultOptions(settings.Address!, authMethod,
+                reloadOnChange: true, reloadCheckIntervalSeconds: 60),
+            settings.SecretPath, settings.MountPoint);
 
         return settings;
     }

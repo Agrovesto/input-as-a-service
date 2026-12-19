@@ -148,6 +148,50 @@ public sealed class VaultConfigurationSettingsTests
         Assert.DoesNotContain("secret-id", exception.Message);
     }
 
+
+    [Fact]
+    public void Resolve_AwsIamUsesTaskRoleWithoutAppRoleCredentials()
+    {
+        var configuration = CreateConfiguration(new Dictionary<string, string?>
+        {
+            ["Vault:SecretPath"] = "kv/input-financing/prod/appsetting",
+            ["Vault:Address"] = "https://vault.example.internal",
+            ["VAULT_AUTH_METHOD"] = "aws",
+            ["VAULT_AWS_ROLE"] = "input",
+            ["VAULT_AWS_REGION"] = "eu-west-1",
+            ["VAULT_AWS_IAM_SERVER_ID"] = "agrovesto-prod-vault"
+        });
+
+        var settings = VaultConfigurationSettings.Resolve(configuration, "Production", "input-financing");
+
+        Assert.True(settings.Enabled);
+        Assert.Equal("aws", settings.AuthMethod);
+        Assert.Equal("input", settings.AwsRole);
+        Assert.Equal("eu-west-1", settings.AwsRegion);
+        Assert.Equal("agrovesto-prod-vault", settings.AwsIamServerId);
+        Assert.Null(settings.RoleId);
+        Assert.Null(settings.SecretId);
+        Assert.Equal("input-financing/prod/appsetting", settings.SecretPath);
+    }
+
+    [Fact]
+    public void Resolve_AwsIamFailsClosedWhenServerIdIsMissing()
+    {
+        var configuration = CreateConfiguration(new Dictionary<string, string?>
+        {
+            ["Vault:SecretPath"] = "input-financing/prod/appsetting",
+            ["Vault:Address"] = "https://vault.example.internal",
+            ["VAULT_AUTH_METHOD"] = "aws",
+            ["VAULT_AWS_ROLE"] = "input",
+            ["VAULT_AWS_REGION"] = "eu-west-1"
+        });
+
+        var exception = Assert.Throws<InvalidOperationException>(() =>
+            VaultConfigurationSettings.Resolve(configuration, "Production", "input-financing"));
+
+        Assert.Contains("VAULT_AWS_IAM_SERVER_ID", exception.Message);
+    }
+
     private static IConfiguration CreateConfiguration(
         Dictionary<string, string?> values) =>
         new ConfigurationBuilder()
