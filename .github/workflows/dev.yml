@@ -151,29 +151,14 @@ jobs:
             echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
 
-            # 4. Preserve only the documented SixLabors.ImageSharp 3.1.11 exception.
-            # All other High/Critical vulnerable packages remain blocking.
-            # Restore writes NU190x warning lines before the package table. Remove only
-            # ImageSharp 3.1.11 warning lines, then exclude only that package's table entry.
-            FILTERED_OUTPUT="$(printf '%s\n' "$VULN_OUTPUT" |
-              grep -vE "warning NU190[23]: Package 'SixLabors\\.ImageSharp'")"
-            GATE_OUTPUT="$(printf '%s\n' "$FILTERED_OUTPUT" | awk '
-              /^[ \t]*>[ \t]/ {
-                skip = ($0 ~ /^[ \t]*>[ \t]+SixLabors\.ImageSharp[ \t]/) ? 1 : 0
-              }
-              { if (!skip) print }
-            ')"
-
+            # 4. Enforce the NuGet security gate without package-specific suppression.
+            GATE_OUTPUT="$VULN_OUTPUT"
             if printf '%s\n' "$GATE_OUTPUT" |
-            grep -qiE '(^|[[:space:]])(High|Critical)([[:space:]]|$)'; then
-            echo "::error::High/Critical vulnerable NuGet packages detected outside the documented ImageSharp exception."
-            exit 1
+              grep -qiE '(^|[[:space:]])(High|Critical)([[:space:]]|$)'; then
+              echo "::error::High/Critical NuGet vulnerabilities detected. Review the advisories and upgrade candidates above."
+              exit 1
             fi
-
-            if [ "$GATE_OUTPUT" != "$VULN_OUTPUT" ]; then
-            echo "::warning::SixLabors.ImageSharp 3.1.11 is excluded under the existing documented license constraint."
-            fi
-            echo "No other High/Critical NuGet findings detected."
+            echo "No High/Critical NuGet findings detected."
 
   # =========================================================================
   # PR: Tests + Coverage (SonarQube Community Build does not support PR analysis)
