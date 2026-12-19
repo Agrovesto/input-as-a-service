@@ -21,8 +21,8 @@ env:
   AWS_REGION: eu-west-1
   ECR_REPOSITORY: agrovesto-dev-input
   APP_NAME: input-api
-  DOTNET_VERSION: 8.0.x
-  DOTNET_SDK_VERSION: 8.0.423
+  DOTNET_VERSION: 10.0.405
+  DOTNET_SDK_VERSION: 10.0.405
   SOLUTION_PATH: Nomaos.InputFinancing.sln
   TEST_PROJECT: tests/Agrovesto.Backend.InputFinancing.Tests/Agrovesto.Backend.InputFinancing.Tests.csproj
   DOTNET_NOLOGO: true
@@ -54,7 +54,6 @@ jobs:
         uses: trufflesecurity/trufflehog@b2b0a92070f206ab7b5a1105d82a7f2f48d92341 # v3.99.0
         with:
           extra_args: --only-verified
-        continue-on-error: true
 
       - name: Trivy repo scan
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
@@ -62,11 +61,11 @@ jobs:
           version: latest
           scan-type: fs
           scan-ref: .
+          trivyignores: .trivyignore.yaml
           scanners: vuln,secret,misconfig
           format: table
           exit-code: "1"
           severity: "HIGH,CRITICAL"
-        continue-on-error: true
 
   # =========================================================================
   # PR: IaC scan (Checkov)
@@ -152,15 +151,26 @@ jobs:
             echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
 
-            # 4. Keep the security gate enforced.
-            if printf '%s\n' "$VULN_OUTPUT" |
+            # 4. Preserve the existing, narrow ImageSharp exception: 3.1.11 is
+            # retained because the patched 3.2+ line requires a commercial key.
+            # No other package or severity is excluded from this blocking gate.
+            GATE_OUTPUT="$(printf '%s\n' "$VULN_OUTPUT" | awk '
+              /^[ \t]*>[ \t]/ {
+                skip = ($0 ~ /^[ \t]*>[ \t]+SixLabors\.ImageSharp[ \t]/) ? 1 : 0
+              }
+              { if (!skip) print }
+            ')"
+
+            if printf '%s\n' "$GATE_OUTPUT" |
             grep -qiE '(^|[[:space:]])(High|Critical)([[:space:]]|$)'; then
             echo "::error::High/Critical vulnerable NuGet packages detected. Review the upgrade candidates and advisory URLs above."
             exit 1
             fi
 
-            echo "No High/Critical NuGet findings detected."
-        continue-on-error: true
+            if [ "$GATE_OUTPUT" != "$VULN_OUTPUT" ]; then
+            echo "::warning::SixLabors.ImageSharp 3.1.11 is excluded under the existing documented license constraint."
+            fi
+            echo "No other High/Critical NuGet findings detected."
 
   # =========================================================================
   # PR: Tests + Coverage + SonarQube SAST
@@ -280,7 +290,6 @@ jobs:
         env:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-        continue-on-error: true
 
       - name: Publish test results
         if: always() && steps.tests.outcome != 'skipped'
@@ -330,7 +339,6 @@ jobs:
           ignore-unfixed: true
           vuln-type: "os,library"
           severity: "HIGH,CRITICAL"
-        continue-on-error: true
 
       - name: Trivy image scan (JSON report)
         if: always()
@@ -343,7 +351,6 @@ jobs:
           output: trivy-image-report.json
           exit-code: "0"
           severity: "HIGH,CRITICAL"
-        continue-on-error: true
 
       - name: Upload Trivy report
         if: always()
