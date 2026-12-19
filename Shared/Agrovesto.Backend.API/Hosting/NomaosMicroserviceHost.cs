@@ -231,13 +231,11 @@ public static class NomaosMicroserviceHost
                 timeout: TimeSpan.FromSeconds(5));
 
         var serviceVersion = Assembly.GetEntryAssembly()?.GetName().Version?.ToString() ?? "unknown";
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("OTEL_EXPORTER_OTLP_PROTOCOL")))
+            Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf");
         builder.Services.AddOpenTelemetry()
             .ConfigureResource(resource => resource
-                .AddEnvironmentVariableDetector()
-                .AddService(
-                    serviceName: telemetryServiceName,
-                    serviceNamespace: "agrovesto",
-                    serviceVersion: serviceVersion,
+                .AddService(serviceName: serviceName, serviceNamespace: "agrovesto", serviceVersion: serviceVersion,
                     serviceInstanceId: $"{Environment.MachineName}:{Environment.ProcessId}")
                 .AddAttributes(new Dictionary<string, object>
                 {
@@ -245,38 +243,17 @@ public static class NomaosMicroserviceHost
                     ["deployment.environment.name"] = builder.Environment.EnvironmentName,
                     ["host.name"] = Environment.MachineName
                 }))
-            .WithTracing(tracing =>
-            {
-                tracing
-                    // Remove SQL text attributes before any exporter observes the span.
-                    .AddProcessor(new SensitiveTelemetryProcessor())
-                    .AddAspNetCoreInstrumentation(options =>
-                    {
-                        options.RecordException = false;
-                        options.Filter = context => !IsTelemetryExcludedPath(context.Request.Path);
-                    })
-                    .AddHttpClientInstrumentation(options =>
-                    {
-                        options.RecordException = false;
-                        options.FilterHttpRequestMessage = request =>
-                            !IsTelemetryExcludedPath(request.RequestUri?.AbsolutePath);
-                    })
-                    .AddSqlClientInstrumentation(options => options.RecordException = false);
-
-                if (string.Equals(builder.Configuration["OTEL_TRACES_EXPORTER"], "otlp", StringComparison.OrdinalIgnoreCase))
-                    tracing.AddOtlpExporter();
-            })
-            .WithMetrics(metrics =>
-            {
-                metrics
-                    .AddAspNetCoreInstrumentation()
-                    .AddHttpClientInstrumentation()
-                    .AddRuntimeInstrumentation()
-                    .AddMeter(ApplicationUptime.MeterName);
-
-                if (string.Equals(builder.Configuration["OTEL_METRICS_EXPORTER"], "otlp", StringComparison.OrdinalIgnoreCase))
-                    metrics.AddOtlpExporter();
-            });
+            .WithTracing(tracing => tracing
+                .AddAspNetCoreInstrumentation()
+                .AddHttpClientInstrumentation()
+                .AddSqlClientInstrumentation()
+                .AddOtlpExporter())
+            .WithMetrics(metrics => metrics
+                .AddAspNetCoreInstrumentation()
+                .AddHttpClientInstrumentation()
+                .AddRuntimeInstrumentation()
+                .AddMeter(ApplicationUptime.MeterName)
+                .AddOtlpExporter());
 
         builder.Services.AddControllers()
             .AddApplicationPart(typeof(BaseController).Assembly)
