@@ -16,7 +16,7 @@ public static class HealthResponseWriter
         var response = new
         {
             status = "Healthy",
-            service = Environment.GetEnvironmentVariable("OTEL_SERVICE_NAME") ?? "input-api",
+            service = Environment.GetEnvironmentVariable("OTEL_SERVICE_NAME") ?? "input",
             version = Environment.GetEnvironmentVariable("OTEL_SERVICE_VERSION") ?? "unknown",
             environment = environment?.EnvironmentName
                 ?? Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT")
@@ -42,7 +42,7 @@ public static class HealthResponseWriter
         {
             status = report.Status.ToString(),
             ready = report.Entries.Count > 0 && report.Status != HealthStatus.Unhealthy,
-            service = Environment.GetEnvironmentVariable("OTEL_SERVICE_NAME") ?? "input-api",
+            service = Environment.GetEnvironmentVariable("OTEL_SERVICE_NAME") ?? "input",
             version = Environment.GetEnvironmentVariable("OTEL_SERVICE_VERSION") ?? "unknown",
             environment = environment?.EnvironmentName
                 ?? Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT")
