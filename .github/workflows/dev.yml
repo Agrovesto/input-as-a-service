@@ -224,6 +224,10 @@ jobs:
           echo "SonarQube project configured."
 
       - name: SonarQube begin
+        env:
+          SONAR_PR_NUMBER: ${{ github.event.pull_request.number }}
+          SONAR_PR_BRANCH: ${{ github.event.pull_request.head.ref }}
+          SONAR_PR_BASE: ${{ github.event.pull_request.base.ref }}
         run: |
           set -euo pipefail
 
@@ -239,9 +243,9 @@ jobs:
             /v:"${VERSION}" \
             /d:sonar.host.url="${SONAR_HOST_URL}" \
             /d:sonar.token="${SONAR_TOKEN}" \
-            /d:sonar.pullrequest.key="${{ github.event.pull_request.number }}" \
-            /d:sonar.pullrequest.branch="${{ github.event.pull_request.head.ref }}" \
-            /d:sonar.pullrequest.base="${{ github.event.pull_request.base.ref }}" \
+            /d:sonar.pullrequest.key="${SONAR_PR_NUMBER}" \
+            /d:sonar.pullrequest.branch="${SONAR_PR_BRANCH}" \
+            /d:sonar.pullrequest.base="${SONAR_PR_BASE}" \
             /d:sonar.cs.vscoveragexml.reportsPaths="${GITHUB_WORKSPACE}/coverage/coverage.xml" \
             /d:sonar.cs.vstest.reportsPaths="${GITHUB_WORKSPACE}/coverage/**/*.trx" \
             /d:sonar.exclusions="**/bin/**,**/obj/**,**/Migrations/**,**/*.md,**/wwwroot/**" \
