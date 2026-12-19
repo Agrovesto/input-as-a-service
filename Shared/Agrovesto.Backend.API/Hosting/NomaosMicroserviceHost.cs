@@ -185,9 +185,12 @@ public static class NomaosMicroserviceHost
                 timeout: TimeSpan.FromSeconds(5));
 
         var serviceVersion = Assembly.GetEntryAssembly()?.GetName().Version?.ToString() ?? "unknown";
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("OTEL_EXPORTER_OTLP_PROTOCOL")))
+            Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf");
         builder.Services.AddOpenTelemetry()
             .ConfigureResource(resource => resource
-                .AddService(serviceName: serviceName, serviceVersion: serviceVersion)
+                .AddService(serviceName: serviceName, serviceNamespace: "agrovesto", serviceVersion: serviceVersion,
+                    serviceInstanceId: $"{Environment.MachineName}:{Environment.ProcessId}")
                 .AddAttributes(new Dictionary<string, object>
                 {
                     ["deployment.environment.name"] = builder.Environment.EnvironmentName
@@ -202,7 +205,7 @@ public static class NomaosMicroserviceHost
                 .AddHttpClientInstrumentation()
                 .AddRuntimeInstrumentation()
                 .AddMeter(ApplicationUptime.MeterName)
-                .AddPrometheusExporter());
+                .AddOtlpExporter());
 
         builder.Services.AddControllers()
             .AddApplicationPart(typeof(BaseController).Assembly)
@@ -278,7 +281,6 @@ public static class NomaosMicroserviceHost
             CreateHealthCheckOptions(check => check.Tags.Contains("ready"))).AllowAnonymous();
         app.MapHealthChecks("/health", CreateHealthCheckOptions()).AllowAnonymous();
         app.MapGet("/health/uptime", HealthResponseWriter.WriteUptimeAsync).AllowAnonymous();
-        app.MapPrometheusScrapingEndpoint("/metrics").AllowAnonymous();
 
         app.MapGet("/", () => Results.Ok(new { service = serviceName, status = "healthy" }))
             .AllowAnonymous();
