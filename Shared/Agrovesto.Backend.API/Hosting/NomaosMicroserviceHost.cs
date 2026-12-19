@@ -68,7 +68,6 @@ public static class NomaosMicroserviceHost
         var redisConnectionString = builder.Configuration["Redis:ConnectionString"];
         ConfigureDistributedCache(builder, redisConnectionString);
 
-        var allowedControllers = controllerTypeNames.ToHashSet(StringComparer.Ordinal);
         builder.Services.AddSingleton(new OutboxSourceInterceptor(serviceName));
         builder.Services.AddDbContext<DataContext>((serviceProvider, options) =>
             options.UseSqlServer(
@@ -146,7 +145,7 @@ public static class NomaosMicroserviceHost
 
         ConfigureOpenTelemetry(builder, serviceName);
 
-        ConfigureControllers(builder, controllerTypeNames, actionAllowLists, serviceName);
+        ConfigureControllers(builder, controllerTypeNames, actionAllowLists);
         builder.Services.AddEndpointsApiExplorer();
         builder.Services.AddSwaggerGen(options =>
             options.SwaggerDoc("v1", new OpenApiInfo
@@ -285,8 +284,7 @@ public static class NomaosMicroserviceHost
     private static void ConfigureControllers(
         WebApplicationBuilder builder,
         IEnumerable<string> controllerTypeNames,
-        IReadOnlyDictionary<string, ISet<string>>? actionAllowLists,
-        string serviceName)
+        IReadOnlyDictionary<string, ISet<string>>? actionAllowLists)
     {
         var allowedControllers = controllerTypeNames.ToHashSet(StringComparer.Ordinal);
         builder.Services.AddControllers()
@@ -303,12 +301,6 @@ public static class NomaosMicroserviceHost
                 }
             });
 
-        builder.Services.AddSwaggerGen(options =>
-            options.SwaggerDoc("v1", new OpenApiInfo
-            {
-                Title = $"Nomaos {serviceName} API",
-                Version = "v1"
-            }));
     }
 
     private static void ConfigureCors(WebApplicationBuilder builder)
