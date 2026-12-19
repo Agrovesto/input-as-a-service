@@ -132,7 +132,7 @@ public sealed class DatabaseMigrationRunnerTests
 
         Assert.Equal(2, pendingCalls);
         Assert.Equal(1, migrationCalls);
-        logger.Verify(x => x.IsEnabled(LogLevel.Information), Times.Exactly(3));
+        logger.Verify(x => x.IsEnabled(LogLevel.Information), Times.Exactly(2));
     }
 
     [Fact]
@@ -162,7 +162,7 @@ public sealed class DatabaseMigrationRunnerTests
                 logger.Object,
                 "input-financing"));
 
-        Assert.Contains("1 pending database migration", exception.Message);
+        Assert.Contains("1 pending migration(s)", exception.Message);
         Assert.Equal(1, migrationCalls);
     }
 
