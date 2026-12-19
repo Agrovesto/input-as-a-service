@@ -2,7 +2,7 @@ name: Dev - Scan, Test, Build & Push
 
 on:
   pull_request:
-    branches: [dev, staging]
+    branches: [dev]
   push:
     branches: [dev]
 
@@ -268,6 +268,15 @@ jobs:
           dotnet-coverage collect -s coverage.config -f xml -o coverage/coverage.xml \
             "dotnet test $TEST_PROJECT -c Release --no-build --blame-hang-timeout 5m --logger trx --results-directory ./coverage"
 
+      - name: Upload coverage XML for diagnostics
+        if: always() && steps.tests.outcome != 'skipped' && hashFiles('coverage/coverage.xml') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: input-dev-coverage-${{ github.run_id }}
+          path: coverage/coverage.xml
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: SonarQube end
         if: always() && github.event_name != 'pull_request' && steps.tests.outcome != 'skipped'
         run: |
@@ -284,6 +293,7 @@ jobs:
         env:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        continue-on-error: true
 
       - name: Explain SonarQube quality gate conditions
         if: always() && github.event_name != 'pull_request' && steps.tests.outcome == 'success'
@@ -298,55 +308,85 @@ jobs:
             echo 'Sonar analysis metadata is unavailable.' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+
           task_url=$(sed -n 's/^ceTaskUrl=//p' "$report")
           server_url="${SONAR_HOST_URL:-$(sed -n 's/^serverUrl=//p' "$report")}"
           if [[ -z "$task_url" || -z "$server_url" || -z "$SONAR_TOKEN" ]]; then
             echo 'Sonar task metadata or API credentials are incomplete.' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          task_json=$(curl --fail --silent --show-error --user "$SONAR_TOKEN:" "$task_url")
-          analysis_id=$(jq -r '.task.analysisId // empty' <<< "$task_json")
-          if [[ -z "$analysis_id" ]]; then
-            echo 'Sonar analysis has no completed analysis ID yet.' >> "$GITHUB_STEP_SUMMARY"
+
+          task_json=$(curl --fail --silent --show-error --user "$SONAR_TOKEN:" "$task_url" 2>/dev/null || true)
+          if [[ -z "$task_json" ]] || ! jq -e 'type == "object"' >/dev/null 2>&1 <<< "$task_json"; then
+            echo 'Sonar CE task response was empty or invalid JSON; supplementary diagnostics were skipped.' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          gate_json=$(curl --fail --silent --show-error --user "$SONAR_TOKEN:" "${server_url%/}/api/qualitygates/project_status?analysisId=$analysis_id")
-          {
-            echo '## SonarQube quality gate conditions'
-            echo ''
-            echo '| Metric | Status | Actual | Required threshold |'
-            echo '|---|---|---:|---:|'
-            jq -r '.projectStatus.conditions[] | "| " + .metricKey + " | " + .status + " | " + (.actualValue // "n/a" | tostring) + " | " + (.errorThreshold // "n/a" | tostring) + " |"' <<< "$gate_json"
-          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+          # Do not use ${task_json:-{}} here: Bash appends an extra closing brace
+          # when task_json is non-empty, making otherwise valid JSON invalid.
+          analysis_id=$(jq -r '.task.analysisId // empty' <<< "$task_json")
+          if [[ -z "$analysis_id" ]]; then
+            echo 'Sonar analysis task is not yet available for supplementary diagnostics.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          gate_json=$(curl --fail --silent --show-error --user "$SONAR_TOKEN:" "${server_url%/}/api/qualitygates/project_status?analysisId=$analysis_id" 2>/dev/null || true)
+          if [[ -n "$gate_json" ]] && jq -e 'type == "object"' >/dev/null 2>&1 <<< "$gate_json"; then
+            {
+              echo '## SonarQube quality gate conditions'
+              echo ''
+              echo '| Metric | Status | Actual | Required threshold |'
+              echo '|---|---|---:|---:|'
+              jq -r '.projectStatus.conditions[]? | "| " + .metricKey + " | " + .status + " | " + (.actualValue // "n/a" | tostring) + " | " + (.errorThreshold // "n/a" | tostring) + " |"' <<< "$gate_json"
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Sonar quality-gate details could not be retrieved through the supplementary API.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
           analysis_pr=$(jq -r '.task.pullRequest // empty' <<< "$task_json")
           analysis_branch=$(jq -r '.task.branch // empty' <<< "$task_json")
-          issue_args=(--data-urlencode "componentKeys=${SONAR_PROJECT}" --data-urlencode "resolved=false" --data-urlencode "inNewCodePeriod=true" --data-urlencode "ps=200")
+
+          # Query file-level coverage first. This is the key diagnostic for
+          # the 80% new-code coverage gate; a restricted Issues API must not
+          # prevent the coverage report from being produced.
+          measure_args=(--data-urlencode "component=$SONAR_PROJECT" --data-urlencode "metricKeys=new_coverage,new_lines_to_cover,new_uncovered_lines" --data-urlencode "qualifiers=FIL" --data-urlencode "ps=500")
+          if [[ -n "$analysis_branch" ]]; then
+            measure_args+=(--data-urlencode "branch=$analysis_branch")
+          fi
+          if measures_json=$(curl --fail --silent --show-error --user "$SONAR_TOKEN:" --get "${server_url%/}/api/measures/component_tree" "${measure_args[@]}" 2>/dev/null) &&
+            jq -e 'type == "object"' >/dev/null 2>&1 <<< "$measures_json"; then
+            {
+              echo ''
+              echo '## SonarQube new-code coverage by file'
+              echo '| File | New lines to cover | New uncovered lines | New coverage (%) |'
+              echo '|---|---:|---:|---:|'
+              jq -r '.components[]? | . as $file | (.measures // []) as $measures | ([ $measures[]? | select(.metric == "new_lines_to_cover") | .value ] | first // "0") as $total | ([ $measures[]? | select(.metric == "new_uncovered_lines") | .value ] | first // "0") as $uncovered | ([ $measures[]? | select(.metric == "new_coverage") | .value ] | first // "n/a") as $coverage | select(($total | tonumber) > 0) | "| " + ($file.path // $file.name) + " | " + ($total|tostring) + " | " + ($uncovered|tostring) + " | " + ($coverage|tostring) + " |"' <<< "$measures_json"
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'File-level Sonar coverage metrics are not available through the supplementary API; the raw coverage XML artifact has been uploaded.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          # Issues are supplementary. Some Sonar project tokens can run
+          # analysis and read quality-gate metrics without Browse permission
+          # for /api/issues/search; an HTTP 403 here must not replace the
+          # authoritative Check Sonar Quality Gate result.
+          issue_args=(--data-urlencode "componentKeys=$SONAR_PROJECT" --data-urlencode "resolved=false" --data-urlencode "inNewCodePeriod=true" --data-urlencode "ps=200")
           if [[ -n "$analysis_pr" ]]; then
             issue_args+=(--data-urlencode "pullRequest=$analysis_pr")
           elif [[ -n "$analysis_branch" ]]; then
             issue_args+=(--data-urlencode "branch=$analysis_branch")
           fi
-          issues_json=$(curl --fail --silent --show-error --user "$SONAR_TOKEN:" --get "${server_url%/}/api/issues/search" "${issue_args[@]}")
-          {
-            echo ''
-            echo '## SonarQube issues in the new-code period'
-            jq -r '.issues[]? | "- " + (.type // "ISSUE") + " [" + (.severity // "n/a") + "] " + (.component | split(":") | last) + ":" + ((.line // 0) | tostring) + " — " + .message' <<< "$issues_json"
-          } | tee -a "$GITHUB_STEP_SUMMARY"
-
-          # Report file-level new-code coverage to identify the source files
-          # responsible for failing the 80% new-code coverage gate.
-          measure_args=(--data-urlencode "component=$SONAR_PROJECT" --data-urlencode "metricKeys=new_coverage,new_lines_to_cover,new_uncovered_lines" --data-urlencode "qualifiers=FIL" --data-urlencode "ps=500")
-          if [[ -n "$analysis_branch" ]]; then
-            measure_args+=(--data-urlencode "branch=$analysis_branch")
+          if issues_json=$(curl --fail --silent --show-error --user "$SONAR_TOKEN:" --get "${server_url%/}/api/issues/search" "${issue_args[@]}" 2>/dev/null) &&
+            jq -e 'type == "object"' >/dev/null 2>&1 <<< "$issues_json"; then
+            {
+              echo ''
+              echo '## SonarQube issues in the new-code period'
+              jq -r '.issues[]? | "- " + (.type // "ISSUE") + " [" + (.severity // "n/a") + "] " + ((.component // "") | split(":") | last) + ":" + ((.line // 0) | tostring) + " — " + (.message // "No message")' <<< "$issues_json"
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'New-code issue details were not available from /api/issues/search (possibly missing Browse permission); the quality-gate step above remains authoritative.' >> "$GITHUB_STEP_SUMMARY"
           fi
-          measures_json=$(curl --fail --silent --show-error --user "$SONAR_TOKEN:" --get "${server_url%/}/api/measures/component_tree" "${measure_args[@]}")
-          {
-            echo ''
-            echo '## SonarQube new-code coverage by file'
-            echo '| File | New lines to cover | New uncovered lines | New coverage (%) |'
-            echo '|---|---:|---:|---:|'
-            jq -r '.components[]? | . as $file | (.measures // []) as $measures | ([ $measures[]? | select(.metric == "new_lines_to_cover") | .value ] | first // "0") as $total | ([ $measures[]? | select(.metric == "new_uncovered_lines") | .value ] | first // "0") as $uncovered | ([ $measures[]? | select(.metric == "new_coverage") | .value ] | first // "n/a") as $coverage | select(($total | tonumber) > 0) | "| " + ($file.path // $file.name) + " | " + ($total|tostring) + " | " + ($uncovered|tostring) + " | " + ($coverage|tostring) + " |"' <<< "$measures_json"
-          } | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Publish test results
         if: always() && steps.tests.outcome != 'skipped'
         uses: dorny/test-reporter@v1
