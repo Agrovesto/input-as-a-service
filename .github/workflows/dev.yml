@@ -317,14 +317,21 @@ jobs:
           fi
 
           task_json=$(curl --fail --silent --show-error --user "$SONAR_TOKEN:" "$task_url" 2>/dev/null || true)
-          analysis_id=$(jq -r '.task.analysisId // empty' <<< "${task_json:-{}}")
+          if [[ -z "$task_json" ]] || ! jq -e 'type == "object"' >/dev/null 2>&1 <<< "$task_json"; then
+            echo 'Sonar CE task response was empty or invalid JSON; supplementary diagnostics were skipped.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # Do not use ${task_json:-{}} here: Bash appends an extra closing brace
+          # when task_json is non-empty, making otherwise valid JSON invalid.
+          analysis_id=$(jq -r '.task.analysisId // empty' <<< "$task_json")
           if [[ -z "$analysis_id" ]]; then
             echo 'Sonar analysis task is not yet available for supplementary diagnostics.' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
           gate_json=$(curl --fail --silent --show-error --user "$SONAR_TOKEN:" "${server_url%/}/api/qualitygates/project_status?analysisId=$analysis_id" 2>/dev/null || true)
-          if [[ -n "$gate_json" ]]; then
+          if [[ -n "$gate_json" ]] && jq -e 'type == "object"' >/dev/null 2>&1 <<< "$gate_json"; then
             {
               echo '## SonarQube quality gate conditions'
               echo ''
@@ -346,7 +353,8 @@ jobs:
           if [[ -n "$analysis_branch" ]]; then
             measure_args+=(--data-urlencode "branch=$analysis_branch")
           fi
-          if measures_json=$(curl --fail --silent --show-error --user "$SONAR_TOKEN:" --get "${server_url%/}/api/measures/component_tree" "${measure_args[@]}" 2>/dev/null); then
+          if measures_json=$(curl --fail --silent --show-error --user "$SONAR_TOKEN:" --get "${server_url%/}/api/measures/component_tree" "${measure_args[@]}" 2>/dev/null) &&
+            jq -e 'type == "object"' >/dev/null 2>&1 <<< "$measures_json"; then
             {
               echo ''
               echo '## SonarQube new-code coverage by file'
@@ -368,11 +376,12 @@ jobs:
           elif [[ -n "$analysis_branch" ]]; then
             issue_args+=(--data-urlencode "branch=$analysis_branch")
           fi
-          if issues_json=$(curl --fail --silent --show-error --user "$SONAR_TOKEN:" --get "${server_url%/}/api/issues/search" "${issue_args[@]}" 2>/dev/null); then
+          if issues_json=$(curl --fail --silent --show-error --user "$SONAR_TOKEN:" --get "${server_url%/}/api/issues/search" "${issue_args[@]}" 2>/dev/null) &&
+            jq -e 'type == "object"' >/dev/null 2>&1 <<< "$issues_json"; then
             {
               echo ''
               echo '## SonarQube issues in the new-code period'
-              jq -r '.issues[]? | "- " + (.type // "ISSUE") + " [" + (.severity // "n/a") + "] " + (.component | split(":") | last) + ":" + ((.line // 0) | tostring) + " — " + .message' <<< "$issues_json"
+              jq -r '.issues[]? | "- " + (.type // "ISSUE") + " [" + (.severity // "n/a") + "] " + ((.component // "") | split(":") | last) + ":" + ((.line // 0) | tostring) + " — " + (.message // "No message")' <<< "$issues_json"
             } >> "$GITHUB_STEP_SUMMARY"
           else
             echo 'New-code issue details were not available from /api/issues/search (possibly missing Browse permission); the quality-gate step above remains authoritative.' >> "$GITHUB_STEP_SUMMARY"
