@@ -311,12 +311,13 @@ public static class NomaosMicroserviceHost
 
         builder.Services.AddCors(options => options.AddDefaultPolicy(policy =>
         {
-            policy
-                .WithOrigins(corsOrigins)
-                .AllowAnyMethod()
-                .AllowCredentials()
-                .AllowAnyHeader()
-                .SetIsOriginAllowedToAllowWildcardSubdomains();
+            if (corsOrigins.Length == 0)
+            {
+                policy.AllowAnyOrigin().AllowAnyMethod().AllowAnyHeader();
+                return;
+            }
+
+            policy.WithOrigins(corsOrigins).AllowAnyMethod().AllowAnyHeader();
         }));
     }
 
