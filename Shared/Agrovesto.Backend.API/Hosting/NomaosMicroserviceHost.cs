@@ -240,7 +240,7 @@ public static class NomaosMicroserviceHost
     public static async Task ApplyPendingDatabaseMigrationsAsync(
         Func<CancellationToken, Task<IEnumerable<string>>> getPendingMigrationsAsync,
         Func<CancellationToken, Task> migrateAsync,
-        ILogger logger,
+        Microsoft.Extensions.Logging.ILogger logger,
         string serviceName,
         CancellationToken cancellationToken = default)
     {
