@@ -154,7 +154,7 @@ public sealed class NomaosMicroserviceHostTests
     }
 
     private static HashSet<string> GetRoutePatterns(WebApplication app) =>
-        app.DataSources
+        ((IEndpointRouteBuilder)app).DataSources
             .SelectMany(source => source.Endpoints)
             .OfType<RouteEndpoint>()
             .Select(endpoint => endpoint.RoutePattern.RawText?.TrimStart('/') ?? string.Empty)
