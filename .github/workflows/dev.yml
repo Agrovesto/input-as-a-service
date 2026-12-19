@@ -151,26 +151,13 @@ jobs:
             echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
 
-            # 4. Preserve the existing, narrow ImageSharp exception: 3.1.11 is
-            # retained because the patched 3.2+ line requires a commercial key.
-            # No other package or severity is excluded from this blocking gate.
-            GATE_OUTPUT="$(printf '%s\n' "$VULN_OUTPUT" | awk '
-              /^[ \t]*>[ \t]/ {
-                skip = ($0 ~ /^[ \t]*>[ \t]+SixLabors\.ImageSharp[ \t]/) ? 1 : 0
-              }
-              { if (!skip) print }
-            ')"
-
-            if printf '%s\n' "$GATE_OUTPUT" |
-            grep -qiE '(^|[[:space:]])(High|Critical)([[:space:]]|$)'; then
-            echo "::error::High/Critical vulnerable NuGet packages detected. Review the upgrade candidates and advisory URLs above."
-            exit 1
+            # 4. Fail on every High/Critical NuGet finding; no package is allowlisted.
+            if printf '%s\n' "$VULN_OUTPUT" |
+              grep -qiE '(^|[[:space:]])(High|Critical)([[:space:]]|$)'; then
+              echo "::error::High/Critical vulnerable NuGet packages detected. Review the upgrade candidates and advisory URLs above."
+              exit 1
             fi
-
-            if [ "$GATE_OUTPUT" != "$VULN_OUTPUT" ]; then
-            echo "::warning::SixLabors.ImageSharp 3.1.11 is excluded under the existing documented license constraint."
-            fi
-            echo "No other High/Critical NuGet findings detected."
+            echo "No High/Critical vulnerable NuGet packages detected."
 
   # =========================================================================
   # PR: Tests + Coverage + SonarQube SAST
