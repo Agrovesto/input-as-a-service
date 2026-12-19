@@ -23,7 +23,8 @@ namespace Agrovesto.Backend.Infrastructure.ExternalServices
 
         public GoogleDriveService(IConfiguration config, IHostEnvironment environment)
         {
-            _sharedDriveId = config["GoogleDrive:SharedDriveId"];
+            _sharedDriveId = config["GoogleDrive:SharedDriveId"]
+                ?? throw new InvalidOperationException("GoogleDrive:SharedDriveId is required.");
             _rootFolderId = config["GoogleDrive:RootFolderId"];
 
             var credentialsJson = config["GoogleDrive:CredentialsJson"]
