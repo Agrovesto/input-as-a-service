@@ -148,6 +148,126 @@ public sealed class VaultConfigurationSettingsTests
         Assert.DoesNotContain("secret-id", exception.Message);
     }
 
+    [Fact]
+    public void Resolve_RejectsAnInvalidEnabledValue()
+    {
+        var configuration = CreateConfiguration(new Dictionary<string, string?>
+        {
+            ["Vault:Enabled"] = "sometimes"
+        });
+
+        var exception = Assert.Throws<InvalidOperationException>(() =>
+            VaultConfigurationSettings.Resolve(configuration, "Development", "input-financing"));
+
+        Assert.Contains("Vault:Enabled", exception.Message);
+    }
+
+    [Fact]
+    public void Resolve_AllowsVaultToBeExplicitlyDisabledOutsideDevelopment()
+    {
+        var configuration = CreateConfiguration(new Dictionary<string, string?>
+        {
+            ["Vault:Enabled"] = "false"
+        });
+
+        var settings = VaultConfigurationSettings.Resolve(
+            configuration,
+            "Production",
+            "input-financing");
+
+        Assert.False(settings.Enabled);
+        Assert.Equal("input-financing/prod/appsettings", settings.SecretPath);
+    }
+
+    [Fact]
+    public void Resolve_RejectsEnabledVaultWithoutAddress()
+    {
+        var configuration = CreateConfiguration(new Dictionary<string, string?>
+        {
+            ["Vault:Enabled"] = "true",
+            ["VAULT_ROLE_ID"] = "role-id",
+            ["VAULT_SECRET_ID"] = "secret-id"
+        });
+
+        var exception = Assert.Throws<InvalidOperationException>(() =>
+            VaultConfigurationSettings.Resolve(configuration, "Staging", "input-financing"));
+
+        Assert.Contains("VAULT_ADDR", exception.Message);
+    }
+
+    [Fact]
+    public void Resolve_RejectsAnEmptyMountPointAfterTrimmingSeparators()
+    {
+        var configuration = CreateConfiguration(new Dictionary<string, string?>
+        {
+            ["VAULT_KV_MOUNT"] = "////"
+        });
+
+        var exception = Assert.Throws<InvalidOperationException>(() =>
+            VaultConfigurationSettings.Resolve(configuration, "Development", "input-financing"));
+
+        Assert.Contains("MountPoint", exception.Message);
+    }
+
+    [Fact]
+    public void Resolve_UsesConfiguredEnvironmentAndNormalizesCustomNames()
+    {
+        var configuration = CreateConfiguration(new Dictionary<string, string?>
+        {
+            ["Vault:Environment"] = "PREPRODUCTION"
+        });
+
+        var settings = VaultConfigurationSettings.Resolve(
+            configuration,
+            "Development",
+            "input-financing");
+
+        Assert.Equal("input-financing/preproduction/appsettings", settings.SecretPath);
+    }
+
+    [Fact]
+    public void Resolve_RejectsASecretPathThatOnlyContainsTheMountName()
+    {
+        var configuration = CreateConfiguration(new Dictionary<string, string?>
+        {
+            ["Vault:SecretPath"] = "kv/"
+        });
+
+        var exception = Assert.Throws<InvalidOperationException>(() =>
+            VaultConfigurationSettings.Resolve(configuration, "Development", "input-financing"));
+
+        Assert.Contains("SecretPath", exception.Message);
+    }
+
+    [Fact]
+    public void Resolve_UsesDefaultPathWhenConfiguredPathIsWhitespace()
+    {
+        var configuration = CreateConfiguration(new Dictionary<string, string?>
+        {
+            ["Vault:SecretPath"] = "   "
+        });
+
+        var settings = VaultConfigurationSettings.Resolve(
+            configuration,
+            "Production",
+            "input-financing");
+
+        Assert.Equal("input-financing/prod/appsettings", settings.SecretPath);
+    }
+
+    [Fact]
+    public void Resolve_RejectsBlankServiceAndEnvironmentNames()
+    {
+        var configuration = new ConfigurationBuilder().Build();
+
+        Assert.Throws<ArgumentException>(() =>
+            VaultConfigurationSettings.Resolve(configuration, " ", "input-financing"));
+        Assert.Throws<ArgumentException>(() =>
+            VaultConfigurationSettings.Resolve(configuration, "Development", " "));
+        Assert.Throws<ArgumentNullException>(() =>
+            VaultConfigurationSettings.Resolve(null!, "Development", "input-financing"));
+    }
+
     private static IConfiguration CreateConfiguration(
         Dictionary<string, string?> values) =>
         new ConfigurationBuilder()
