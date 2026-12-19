@@ -244,6 +244,7 @@ public sealed class VaultConfigurationSettingsTests
     {
         var configuration = CreateConfiguration(new Dictionary<string, string?>
         {
+            ["Vault:Enabled"] = "false",
             ["Vault:SecretPath"] = "   "
         });
 
