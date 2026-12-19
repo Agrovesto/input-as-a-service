@@ -4,6 +4,9 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.AspNetCore.Http;
+using Serilog.Events;
+using System.Reflection;
 
 namespace Agrovesto.Backend.InputFinancing.Tests;
 
@@ -86,11 +89,38 @@ public sealed class NomaosMicroserviceHostTests
     public void Build_RejectsMissingBuilderAndServiceName()
     {
         Assert.Throws<ArgumentNullException>(() =>
-            NomaosMicroserviceHost.Build(null!, "input-financing", []));
+            NomaosMicroserviceHost.Build((WebApplicationBuilder)null!, "input-financing", []));
 
         var builder = CreateBuilder("Development");
         Assert.Throws<ArgumentException>(() =>
             NomaosMicroserviceHost.Build(builder, " ", []));
+    }
+
+    [Theory]
+    [InlineData("/health/live", 200, false, LogEventLevel.Verbose)]
+    [InlineData("/api/resource", 500, false, LogEventLevel.Error)]
+    [InlineData("/api/resource", 404, false, LogEventLevel.Warning)]
+    [InlineData("/api/resource", 200, false, LogEventLevel.Information)]
+    [InlineData("/api/resource", 200, true, LogEventLevel.Error)]
+    public void RequestLogging_UsesTheExpectedLevel(
+        string requestPath,
+        int responseStatusCode,
+        bool hasException,
+        LogEventLevel expectedLevel)
+    {
+        var context = new DefaultHttpContext();
+        context.Request.Path = requestPath;
+        context.Response.StatusCode = responseStatusCode;
+        var exception = hasException ? new InvalidOperationException("request failed") : null;
+
+        var method = typeof(NomaosMicroserviceHost).GetMethod(
+            "GetRequestLogLevel",
+            BindingFlags.NonPublic | BindingFlags.Static);
+        Assert.NotNull(method);
+
+        var actual = (LogEventLevel)method!.Invoke(null, [context, exception])!;
+
+        Assert.Equal(expectedLevel, actual);
     }
 
     private static WebApplicationBuilder CreateBuilder(
