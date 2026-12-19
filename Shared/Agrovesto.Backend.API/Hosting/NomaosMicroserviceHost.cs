@@ -130,17 +130,56 @@ public static class NomaosMicroserviceHost
                 };
             });
 
+        var telemetryServiceName = builder.Configuration["OTEL_SERVICE_NAME"] ?? serviceName;
+
         builder.Services.AddAppServices(builder.Configuration);
         builder.Services.RemoveAll<ILogService>();
         builder.Services.AddSingleton<ILogService, StructuredApplicationLogService>();
         builder.Logging.ClearProviders();
-        builder.Host.UseSerilog((context, _, loggerConfiguration) => loggerConfiguration
-            .MinimumLevel.Information()
-            .Enrich.FromLogContext()
-            .Enrich.WithProperty("service_name", serviceName)
-            .Enrich.WithProperty("service_environment", context.HostingEnvironment.EnvironmentName)
-            .Enrich.With(new ActivityTraceEnricher())
-            .WriteTo.Console(new JsonFormatter(renderMessage: true)));
+        builder.Host.UseSerilog((context, _, loggerConfiguration) =>
+        {
+            loggerConfiguration
+                .MinimumLevel.Information()
+                .Enrich.FromLogContext()
+                .Enrich.WithProperty("service_name", telemetryServiceName)
+                .Enrich.WithProperty("service_environment", context.HostingEnvironment.EnvironmentName)
+                .Enrich.With(new ActivityTraceEnricher())
+                .WriteTo.Console(new JsonFormatter(renderMessage: true));
+
+            // Production uses OTLP logs; the dev host keeps stdout as its single
+            // log path because Alloy already tails Docker logs there.
+            if (string.Equals(context.Configuration["OTEL_LOGS_EXPORTER"], "otlp",
+                StringComparison.OrdinalIgnoreCase))
+            {
+                var endpoint = context.Configuration["OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"]
+                    ?? context.Configuration["OTEL_EXPORTER_OTLP_ENDPOINT"];
+                if (string.IsNullOrWhiteSpace(endpoint))
+                    throw new InvalidOperationException("OTEL_LOGS_EXPORTER=otlp requires an OTLP endpoint.");
+
+                var protocol = context.Configuration["OTEL_EXPORTER_OTLP_PROTOCOL"] ?? "grpc";
+                var otlpProtocol = protocol.Equals("http/protobuf", StringComparison.OrdinalIgnoreCase)
+                    ? OtlpProtocol.HttpProtobuf
+                    : protocol.Equals("grpc", StringComparison.OrdinalIgnoreCase)
+                        ? OtlpProtocol.Grpc
+                        : throw new InvalidOperationException("Unsupported OTEL_EXPORTER_OTLP_PROTOCOL.");
+
+                if (otlpProtocol == OtlpProtocol.HttpProtobuf && !endpoint.TrimEnd('/').EndsWith("/v1/logs", StringComparison.OrdinalIgnoreCase))
+                    endpoint = $"{endpoint.TrimEnd('/')}/v1/logs";
+
+                loggerConfiguration.WriteTo.OpenTelemetry(options =>
+                {
+                    options.Endpoint = endpoint;
+                    options.Protocol = otlpProtocol;
+                    options.OnBeginSuppressInstrumentation = OpenTelemetry.SuppressInstrumentationScope.Begin;
+                    options.ResourceAttributes = new Dictionary<string, object>
+                    {
+                        ["service.name"] = telemetryServiceName,
+                        ["service.namespace"] = "agrovesto",
+                        ["deployment.environment.name"] = context.HostingEnvironment.EnvironmentName
+                    };
+                });
+            }
+        });
         builder.Services.RemoveAll<IHostedService>();
         builder.Services.Configure<OutboxOptions>(builder.Configuration.GetSection("Outbox"));
         builder.Services.PostConfigure<OutboxOptions>(options => options.Source = serviceName);
@@ -189,7 +228,7 @@ public static class NomaosMicroserviceHost
             Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf");
         builder.Services.AddOpenTelemetry()
             .ConfigureResource(resource => resource
-                .AddService(serviceName: serviceName, serviceNamespace: "agrovesto", serviceVersion: serviceVersion,
+                .AddService(serviceName: telemetryServiceName, serviceNamespace: "agrovesto", serviceVersion: serviceVersion,
                     serviceInstanceId: $"{Environment.MachineName}:{Environment.ProcessId}")
                 .AddAttributes(new Dictionary<string, object>
                 {
