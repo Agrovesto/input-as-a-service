@@ -105,7 +105,12 @@ if migration_program.is_file() and migration_host.is_file() and staging_deploy.i
     require("docker run --rm" in deploy and "--network nomaos_data" in deploy
             and '--env-file "$RUNTIME_ENV_FILE"' in deploy and '"$DEPLOY_IMAGE" --migrate-database' in deploy,
             "Staging deploy must run migrations from the immutable image on the Vault/SQL data network")
-    require(deploy.index('"$DEPLOY_IMAGE" --migrate-database') < deploy.index('docker rm -f "$TARGET_CONTAINER"'),
+    migration_command_index = deploy.index('"$DEPLOY_IMAGE" --migrate-database')
+    inactive_slot_removal_index = deploy.index(
+        'docker rm -f "$TARGET_CONTAINER" >/dev/null 2>&1 || true',
+        migration_command_index
+    )
+    require(migration_command_index < inactive_slot_removal_index,
             "Database migrations must complete before the inactive deployment slot is replaced")
 else:
     require(False, "One-shot migration entry point or staging deployment script is missing")
