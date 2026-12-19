@@ -71,7 +71,9 @@ _ = VaultConfigurationSettings.AddTo(builder, "input-financing");
 
 // Validate database configuration loaded from the runtime environment before registering database services.
 var databaseConnectionString =
-    builder.Configuration.GetConnectionString("DefaultConnection");
+    builder.Configuration.GetConnectionString("DefaultConnection")
+    ?? throw new InvalidOperationException(
+        "ConnectionStrings:DefaultConnection must be configured.");
 
 var databaseConfigured = !string.IsNullOrWhiteSpace(databaseConnectionString);
 
