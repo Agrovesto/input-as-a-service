@@ -6,6 +6,7 @@ using Agrovesto.Backend.Infrastructure;
 using Agrovesto.Backend.Infrastructure.DB;
 using Agrovesto.Backend.Infrastructure.Entities.Common;
 using Agrovesto.Backend.Infrastructure.ExternalServices.Outbox;
+using Agrovesto.Backend.Infrastructure.ExternalServices.BGService;
 using Agrovesto.Backend.Infrastructure.Logic.Services;
 using Amazon.Extensions.NETCore.Setup;
 using Amazon.Rekognition;
@@ -46,9 +47,19 @@ public static class NomaosMicroserviceHost
         IEnumerable<string> controllerTypeNames,
         IReadOnlyDictionary<string, ISet<string>>? actionAllowLists = null)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(serviceName);
-
         var builder = WebApplication.CreateBuilder(args);
+        return Build(builder, serviceName, controllerTypeNames, actionAllowLists);
+    }
+
+    public static WebApplication Build(
+        WebApplicationBuilder builder,
+        string serviceName,
+        IEnumerable<string> controllerTypeNames,
+        IReadOnlyDictionary<string, ISet<string>>? actionAllowLists = null)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentException.ThrowIfNullOrWhiteSpace(serviceName);
+        ArgumentNullException.ThrowIfNull(controllerTypeNames);
         builder.Configuration.AddEnvironmentVariables(prefix: "NOMAOS_");
         var vaultSettings = VaultConfigurationSettings.AddTo(builder, serviceName);
         builder.Services.AddSingleton(new VaultEndpointHealthCheckOptions(
@@ -56,23 +67,8 @@ public static class NomaosMicroserviceHost
             vaultSettings.Address));
 
         var redisConnectionString = builder.Configuration["Redis:ConnectionString"];
-        if (!string.IsNullOrWhiteSpace(redisConnectionString))
-        {
-            builder.Services.AddStackExchangeRedisCache(options =>
-                options.Configuration = redisConnectionString);
-        }
-        else if (builder.Environment.IsDevelopment())
-        {
-            // Development can run without infrastructure; production/staging must use shared cache.
-            builder.Services.AddDistributedMemoryCache();
-        }
-        else
-        {
-            throw new InvalidOperationException(
-                "Redis:ConnectionString must be provided by Vault or environment configuration outside Development.");
-        }
+        ConfigureDistributedCache(builder, redisConnectionString);
 
-        var allowedControllers = controllerTypeNames.ToHashSet(StringComparer.Ordinal);
         builder.Services.AddSingleton(new OutboxSourceInterceptor(serviceName));
         builder.Services.AddDbContext<DataContext>((serviceProvider, options) =>
             options.UseSqlServer(
@@ -92,44 +88,9 @@ public static class NomaosMicroserviceHost
             .AddEntityFrameworkStores<DataContext>()
             .AddDefaultTokenProviders();
 
-        builder.Services
-            .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
-            .AddJwtBearer(options =>
-            {
-                options.TokenValidationParameters = new TokenValidationParameters
-                {
-                    ValidateIssuer = true,
-                    ValidateAudience = true,
-                    ValidateLifetime = true,
-                    ValidateIssuerSigningKey = true,
-                    ValidAudience = builder.Configuration["Jwt:Audience"],
-                    ValidIssuer = builder.Configuration["Jwt:Issuer"],
-                    IssuerSigningKey = new SymmetricSecurityKey(
-                        Encoding.UTF8.GetBytes(builder.Configuration["Jwt:Key"]
-                            ?? throw new InvalidOperationException("Jwt:Key must be configured."))),
-                    RoleClaimType = "Roles"
-                };
-                options.Events = new JwtBearerEvents
-                {
-                    OnTokenValidated = async context =>
-                    {
-                        var tokenId = context.Principal?.FindFirstValue(JwtRegisteredClaimNames.Jti);
-                        if (string.IsNullOrEmpty(tokenId))
-                        {
-                            context.Fail("Token missing jti claim.");
-                            return;
-                        }
+        ConfigureAuthentication(builder);
 
-                        var onboardingRepository = context.HttpContext.RequestServices
-                            .GetRequiredService<Agrovesto.Backend.Infrastructure.Logic.Repositories.V2.IOnboardingRepository>();
-                        if (await onboardingRepository.IsRevokedAsync(tokenId))
-                        {
-                            context.Fail("Token has been revoked.");
-                        }
-                    }
-                };
-            });
-
+        builder.Services.AddSingleton<IBackgroundTaskQueue, BackgroundTaskQueue>();
         builder.Services.AddAppServices(builder.Configuration);
         builder.Services.RemoveAll<ILogService>();
         builder.Services.AddSingleton<ILogService, StructuredApplicationLogService>();
@@ -167,26 +128,140 @@ public static class NomaosMicroserviceHost
             .AddDbContextCheck<DataContext>(
                 "database",
                 failureStatus: HealthStatus.Unhealthy,
-                tags: ["ready", "critical", "database"])
+                tags: [ReadyTag, CriticalTag, "database"])
             .AddCheck<DistributedCacheHealthCheck>(
                 cacheHealthCheckName,
                 failureStatus: HealthStatus.Unhealthy,
-                tags: ["ready", "critical", "cache"],
+                tags: [ReadyTag, CriticalTag, "cache"],
                 timeout: TimeSpan.FromSeconds(5))
             .AddCheck<VaultEndpointHealthCheck>(
                 "vault",
                 failureStatus: HealthStatus.Unhealthy,
-                tags: ["ready", "critical", "vault"],
+                tags: [ReadyTag, CriticalTag, "vault"],
                 timeout: TimeSpan.FromSeconds(5))
             .AddCheck<SnsTopicHealthCheck>(
                 "sns",
                 failureStatus: HealthStatus.Unhealthy,
-                tags: ["ready", "critical", "messaging"],
+                tags: [ReadyTag, CriticalTag, "messaging"],
                 timeout: TimeSpan.FromSeconds(5));
 
+        ConfigureOpenTelemetry(builder, serviceName);
+
+        ConfigureControllers(builder, controllerTypeNames, actionAllowLists);
+        builder.Services.AddEndpointsApiExplorer();
+        builder.Services.AddSwaggerGen(options =>
+            options.SwaggerDoc("v1", new OpenApiInfo
+            {
+                Title = $"Nomaos {serviceName} API",
+                Version = "v1"
+            }));
+
+        ConfigureCors(builder);
+
+        var app = builder.Build();
+        _ = app.Services.GetRequiredService<ApplicationUptime>();
+        app.Logger.LogInformation("Starting {ServiceName} in {EnvironmentName}", serviceName, app.Environment.EnvironmentName);
+
+        ConfigureRequestLogging(app);
+        app.UseMiddleware<GlobalExceptionMiddleware>();
+        app.UseSwagger();
+        app.UseSwaggerUI();
+        app.UseHttpsRedirection();
+        app.UseCors();
+        app.UseAuthentication();
+        app.UseAuthorization();
+
+        // Liveness only answers whether this process can serve HTTP; readiness includes every
+        // critical dependency registered above. The aggregate endpoint reports all checks.
+        app.MapHealthChecks("/health/live", CreateHealthCheckOptions(_ => false)).AllowAnonymous();
+        app.MapHealthChecks(
+            "/health/ready",
+            CreateHealthCheckOptions(check => check.Tags.Contains(ReadyTag))).AllowAnonymous();
+        app.MapHealthChecks("/health", CreateHealthCheckOptions()).AllowAnonymous();
+        app.MapGet("/health/uptime", HealthResponseWriter.WriteUptimeAsync).AllowAnonymous();
+
+        app.MapGet("/", () => Results.Ok(new { service = serviceName, status = "healthy" }))
+            .AllowAnonymous();
+        app.MapControllers();
+
+        return app;
+    }
+
+    private const string ReadyTag = "ready";
+    private const string CriticalTag = "critical";
+
+    private static void ConfigureDistributedCache(
+        WebApplicationBuilder builder,
+        string? redisConnectionString)
+    {
+        if (!string.IsNullOrWhiteSpace(redisConnectionString))
+        {
+            builder.Services.AddStackExchangeRedisCache(options =>
+                options.Configuration = redisConnectionString);
+            return;
+        }
+
+        if (builder.Environment.IsDevelopment())
+        {
+            builder.Services.AddDistributedMemoryCache();
+            return;
+        }
+
+        throw new InvalidOperationException(
+            "Redis:ConnectionString must be provided by Vault or environment configuration outside Development.");
+    }
+
+    private static void ConfigureAuthentication(WebApplicationBuilder builder)
+    {
+        builder.Services
+            .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+            .AddJwtBearer(options =>
+            {
+                options.TokenValidationParameters = new TokenValidationParameters
+                {
+                    ValidateIssuer = true,
+                    ValidateAudience = true,
+                    ValidateLifetime = true,
+                    ValidateIssuerSigningKey = true,
+                    ValidAudience = builder.Configuration["Jwt:Audience"],
+                    ValidIssuer = builder.Configuration["Jwt:Issuer"],
+                    IssuerSigningKey = new SymmetricSecurityKey(
+                        Encoding.UTF8.GetBytes(builder.Configuration["Jwt:Key"]
+                            ?? throw new InvalidOperationException("Jwt:Key must be configured."))),
+                    RoleClaimType = "Roles"
+                };
+                options.Events = new JwtBearerEvents
+                {
+                    OnTokenValidated = ValidateTokenAsync
+                };
+            });
+    }
+
+    private static async Task ValidateTokenAsync(TokenValidatedContext context)
+    {
+        var tokenId = context.Principal?.FindFirstValue(JwtRegisteredClaimNames.Jti);
+        if (string.IsNullOrEmpty(tokenId))
+        {
+            context.Fail("Token missing jti claim.");
+            return;
+        }
+
+        var onboardingRepository = context.HttpContext.RequestServices
+            .GetRequiredService<Agrovesto.Backend.Infrastructure.Logic.Repositories.V2.IOnboardingRepository>();
+        if (await onboardingRepository.IsRevokedAsync(tokenId))
+        {
+            context.Fail("Token has been revoked.");
+        }
+    }
+
+    private static void ConfigureOpenTelemetry(WebApplicationBuilder builder, string serviceName)
+    {
         var serviceVersion = Assembly.GetEntryAssembly()?.GetName().Version?.ToString() ?? "unknown";
         if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("OTEL_EXPORTER_OTLP_PROTOCOL")))
+        {
             Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf");
+        }
+
         builder.Services.AddOpenTelemetry()
             .ConfigureResource(resource => resource
                 .AddService(serviceName: serviceName, serviceNamespace: "agrovesto", serviceVersion: serviceVersion,
@@ -206,7 +281,14 @@ public static class NomaosMicroserviceHost
                 .AddRuntimeInstrumentation()
                 .AddMeter(ApplicationUptime.MeterName)
                 .AddOtlpExporter());
+    }
 
+    private static void ConfigureControllers(
+        WebApplicationBuilder builder,
+        IEnumerable<string> controllerTypeNames,
+        IReadOnlyDictionary<string, ISet<string>>? actionAllowLists)
+    {
+        var allowedControllers = controllerTypeNames.ToHashSet(StringComparer.Ordinal);
         builder.Services.AddControllers()
             .AddApplicationPart(typeof(BaseController).Assembly)
             .ConfigureApplicationPartManager(manager =>
@@ -220,17 +302,15 @@ public static class NomaosMicroserviceHost
                     options.Conventions.Add(new AllowedActionConvention(actionAllowLists));
                 }
             });
-        builder.Services.AddEndpointsApiExplorer();
-        builder.Services.AddSwaggerGen(options =>
-            options.SwaggerDoc("v1", new OpenApiInfo
-            {
-                Title = $"Nomaos {serviceName} API",
-                Version = "v1"
-            }));
 
+    }
+
+    private static void ConfigureCors(WebApplicationBuilder builder)
+    {
         var corsOrigins = builder.Configuration.GetValue<string>("CorsOrigins")?
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             ?? [];
+
         builder.Services.AddCors(options => options.AddDefaultPolicy(policy =>
         {
             if (corsOrigins.Length == 0)
@@ -241,52 +321,31 @@ public static class NomaosMicroserviceHost
 
             policy.WithOrigins(corsOrigins).AllowAnyMethod().AllowAnyHeader();
         }));
+    }
 
-        var app = builder.Build();
-        _ = app.Services.GetRequiredService<ApplicationUptime>();
-        app.Logger.LogInformation("Starting {ServiceName} in {EnvironmentName}", serviceName, app.Environment.EnvironmentName);
-
+    private static void ConfigureRequestLogging(WebApplication app)
+    {
         app.UseSerilogRequestLogging(options =>
         {
-            options.GetLevel = (context, _, exception) =>
-            {
-                if (context.Request.Path.StartsWithSegments("/health", StringComparison.OrdinalIgnoreCase))
-                {
-                    return LogEventLevel.Verbose;
-                }
-
-                if (exception is not null || context.Response.StatusCode >= StatusCodes.Status500InternalServerError)
-                {
-                    return LogEventLevel.Error;
-                }
-
-                return context.Response.StatusCode >= StatusCodes.Status400BadRequest
-                    ? LogEventLevel.Warning
-                    : LogEventLevel.Information;
-            };
+            options.GetLevel = (context, _, exception) => GetRequestLogLevel(context, exception);
         });
-        app.UseMiddleware<GlobalExceptionMiddleware>();
-        app.UseSwagger();
-        app.UseSwaggerUI();
-        app.UseHttpsRedirection();
-        app.UseCors();
-        app.UseAuthentication();
-        app.UseAuthorization();
+    }
 
-        // Liveness only answers whether this process can serve HTTP; readiness includes every
-        // critical dependency registered above. The aggregate endpoint reports all checks.
-        app.MapHealthChecks("/health/live", CreateHealthCheckOptions(_ => false)).AllowAnonymous();
-        app.MapHealthChecks(
-            "/health/ready",
-            CreateHealthCheckOptions(check => check.Tags.Contains("ready"))).AllowAnonymous();
-        app.MapHealthChecks("/health", CreateHealthCheckOptions()).AllowAnonymous();
-        app.MapGet("/health/uptime", HealthResponseWriter.WriteUptimeAsync).AllowAnonymous();
+    private static LogEventLevel GetRequestLogLevel(HttpContext context, Exception? exception)
+    {
+        if (context.Request.Path.StartsWithSegments("/health", StringComparison.OrdinalIgnoreCase))
+        {
+            return LogEventLevel.Verbose;
+        }
 
-        app.MapGet("/", () => Results.Ok(new { service = serviceName, status = "healthy" }))
-            .AllowAnonymous();
-        app.MapControllers();
+        if (exception is not null || context.Response.StatusCode >= StatusCodes.Status500InternalServerError)
+        {
+            return LogEventLevel.Error;
+        }
 
-        return app;
+        return context.Response.StatusCode >= StatusCodes.Status400BadRequest
+            ? LogEventLevel.Warning
+            : LogEventLevel.Information;
     }
 
     private static HealthCheckOptions CreateHealthCheckOptions(

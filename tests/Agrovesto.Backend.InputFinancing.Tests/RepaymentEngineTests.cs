@@ -58,7 +58,7 @@ public sealed class RepaymentEngineTests
                 TotalAmount = 10m
             }));
 
-        Assert.Equal("Duration", exception.ParamName);
+        Assert.Equal("request", exception.ParamName);
     }
 
     [Fact]
@@ -70,7 +70,9 @@ public sealed class RepaymentEngineTests
             Frequency = RepaymentFrequency.Monthly,
             TotalAmount = 10m
         };
-        Assert.Throws<ArgumentException>(() => _engine.GenerateSchedule(missingStartDate));
+        var missingStartDateException = Assert.Throws<ArgumentException>(() =>
+            _engine.GenerateSchedule(missingStartDate));
+        Assert.Equal("request", missingStartDateException.ParamName);
 
         var missingFrequency = new RepaymentEngineRequest
         {
@@ -79,6 +81,70 @@ public sealed class RepaymentEngineTests
             StartDate = DateTimeOffset.UtcNow,
             TotalAmount = 10m
         };
-        Assert.Throws<ArgumentOutOfRangeException>(() => _engine.GenerateSchedule(missingFrequency));
+        var missingFrequencyException = Assert.Throws<ArgumentOutOfRangeException>(() =>
+            _engine.GenerateSchedule(missingFrequency));
+        Assert.Equal("request", missingFrequencyException.ParamName);
     }
+    [Fact]
+    public void GenerateSchedule_RejectsNegativeTotalAmount()
+    {
+        var request = new RepaymentEngineRequest
+        {
+            Duration = 1,
+            Frequency = RepaymentFrequency.Monthly,
+            StartDate = DateTimeOffset.UtcNow,
+            TotalAmount = -1m
+        };
+
+        var exception = Assert.Throws<ArgumentOutOfRangeException>(() =>
+            _engine.GenerateSchedule(request));
+
+        Assert.Equal("request", exception.ParamName);
+    }
+
+    [Fact]
+    public void GenerateSchedule_RejectsNullRequest()
+    {
+        var exception = Assert.Throws<ArgumentNullException>(() =>
+            _engine.GenerateSchedule(null!));
+
+        Assert.Equal("request", exception.ParamName);
+    }
+
+    [Theory]
+    [InlineData(RepaymentFrequency.Quarterly, 3)]
+    [InlineData(RepaymentFrequency.Yearly, 12)]
+    public void GenerateSchedule_UsesLongerFrequencyIntervals(
+        RepaymentFrequency frequency,
+        int expectedMonths)
+    {
+        var startDate = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var schedule = _engine.GenerateSchedule(new RepaymentEngineRequest
+        {
+            Duration = 1,
+            Frequency = frequency,
+            StartDate = startDate,
+            TotalAmount = 10m
+        });
+
+        Assert.Equal(startDate.AddMonths(expectedMonths), schedule[0].DueDate);
+    }
+
+    [Fact]
+    public void GenerateSchedule_RejectsUnsupportedFrequency()
+    {
+        var request = new RepaymentEngineRequest
+        {
+            Duration = 1,
+            Frequency = (RepaymentFrequency)999,
+            StartDate = DateTimeOffset.UtcNow,
+            TotalAmount = 10m
+        };
+
+        var exception = Assert.Throws<ArgumentOutOfRangeException>(() =>
+            _engine.GenerateSchedule(request));
+
+        Assert.Equal("frequency", exception.ParamName);
+    }
+
 }
