@@ -187,6 +187,61 @@ public static class NomaosMicroserviceHost
         return app;
     }
 
+    /// <summary>
+    /// Applies pending EF Core schema migrations using the same Vault-backed configuration
+    /// and SQL Server connection as the running service. The deployment script invokes this
+    /// in a one-shot container before starting the blue/green candidate.
+    /// </summary>
+    public static async Task ApplyDatabaseMigrationsAsync(
+        string[] args,
+        string serviceName,
+        IEnumerable<string> controllerTypeNames,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+        ArgumentException.ThrowIfNullOrWhiteSpace(serviceName);
+        ArgumentNullException.ThrowIfNull(controllerTypeNames);
+
+        await using var app = Build(args, serviceName, controllerTypeNames);
+        await using var scope = app.Services.CreateAsyncScope();
+        var database = scope.ServiceProvider.GetRequiredService<DataContext>();
+
+        var pendingMigrations = (await database.Database
+            .GetPendingMigrationsAsync(cancellationToken))
+            .ToArray();
+
+        if (pendingMigrations.Length == 0)
+        {
+            app.Logger.LogInformation(
+                "No pending database migrations for {ServiceName}.",
+                serviceName);
+            return;
+        }
+
+        app.Logger.LogInformation(
+            "Applying {MigrationCount} pending database migrations for {ServiceName}: {Migrations}",
+            pendingMigrations.Length,
+            serviceName,
+            pendingMigrations);
+
+        await database.Database.MigrateAsync(cancellationToken);
+
+        var remainingMigrations = (await database.Database
+            .GetPendingMigrationsAsync(cancellationToken))
+            .ToArray();
+
+        if (remainingMigrations.Length > 0)
+        {
+            throw new InvalidOperationException(
+                $"Database migration completed with {remainingMigrations.Length} pending migration(s): " +
+                string.Join(", ", remainingMigrations));
+        }
+
+        app.Logger.LogInformation(
+            "Database migrations completed successfully for {ServiceName}.",
+            serviceName);
+    }
+
     private const string ReadyTag = "ready";
     private const string CriticalTag = "critical";
 
