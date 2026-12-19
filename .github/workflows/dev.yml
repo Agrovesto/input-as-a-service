@@ -309,7 +309,7 @@ jobs:
             echo '| Metric | Status | Actual | Required threshold |'
             echo '|---|---|---:|---:|'
             jq -r '.projectStatus.conditions[] | "| " + .metricKey + " | " + .status + " | " + (.actualValue // "n/a" | tostring) + " | " + (.errorThreshold // "n/a" | tostring) + " |"' <<< "$gate_json"
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Publish test results
         if: always() && steps.tests.outcome != 'skipped'
         uses: dorny/test-reporter@v1
