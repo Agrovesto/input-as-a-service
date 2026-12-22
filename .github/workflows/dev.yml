@@ -334,7 +334,7 @@ jobs:
               echo '| Metric | Status | Actual | Required threshold |'
               echo '|---|---|---:|---:|'
               jq -r '.projectStatus.conditions[]? | "| " + .metricKey + " | " + .status + " | " + (.actualValue // "n/a" | tostring) + " | " + (.errorThreshold // "n/a" | tostring) + " |"' <<< "$gate_json"
-            } >> "$GITHUB_STEP_SUMMARY"
+            } | tee -a "$GITHUB_STEP_SUMMARY"
           else
             echo 'Sonar quality-gate details could not be retrieved through the supplementary API.' >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -357,7 +357,7 @@ jobs:
               echo '| File | New lines to cover | New uncovered lines | New coverage (%) |'
               echo '|---|---:|---:|---:|'
               jq -r '.components[]? | . as $file | (.measures // []) as $measures | ([ $measures[]? | select(.metric == "new_lines_to_cover") | .value ] | first // "0") as $total | ([ $measures[]? | select(.metric == "new_uncovered_lines") | .value ] | first // "0") as $uncovered | ([ $measures[]? | select(.metric == "new_coverage") | .value ] | first // "n/a") as $coverage | select(($total | tonumber) > 0) | "| " + ($file.path // $file.name) + " | " + ($total|tostring) + " | " + ($uncovered|tostring) + " | " + ($coverage|tostring) + " |"' <<< "$measures_json"
-            } >> "$GITHUB_STEP_SUMMARY"
+            } | tee -a "$GITHUB_STEP_SUMMARY"
           else
             echo 'File-level Sonar coverage metrics are not available through the supplementary API; the raw coverage XML artifact has been uploaded.' >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -378,7 +378,7 @@ jobs:
               echo ''
               echo '## SonarQube issues in the new-code period'
               jq -r '.issues[]? | "- " + (.type // "ISSUE") + " [" + (.severity // "n/a") + "] " + ((.component // "") | split(":") | last) + ":" + ((.line // 0) | tostring) + " — " + (.message // "No message")' <<< "$issues_json"
-            } >> "$GITHUB_STEP_SUMMARY"
+            } | tee -a "$GITHUB_STEP_SUMMARY"
           else
             echo 'New-code issue details were not available from /api/issues/search (possibly missing Browse permission); the quality-gate step above remains authoritative.' >> "$GITHUB_STEP_SUMMARY"
           fi
