@@ -2,7 +2,7 @@ name: Dev - Scan, Test, Build & Push
 
 on:
   pull_request:
-    branches: [dev]
+    branches: [dev, staging]
   push:
     branches: [dev]
 
@@ -293,8 +293,6 @@ jobs:
         env:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-        continue-on-error: true
-
       - name: Explain SonarQube quality gate conditions
         if: always() && github.event_name != 'pull_request' && steps.tests.outcome == 'success'
         env:
@@ -598,3 +596,26 @@ jobs:
             echo "| Version | \`${{ steps.meta.outputs.version }}\` |"
             echo "| Built at | ${{ steps.meta.outputs.built_at }} |"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  notify-slack:
+    name: Optional Slack notification
+    if: always()
+    needs: [secret-and-fs-scan, iac-scan, dependency-check, sonarqube-sast, validate-image, build-and-push]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Notify the dev channel when configured
+        if: ${{ env.SLACK_WEBHOOK_URL != '' }}
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          PIPELINE_NEEDS: ${{ toJSON(needs) }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          if jq -e 'to_entries | any(.value.result == "failure" or .value.result == "cancelled")' <<< "$PIPELINE_NEEDS" >/dev/null; then
+            state="FAILED"
+          else
+            state="SUCCEEDED"
+          fi
+          payload="$(jq -n --arg text "DEV pipeline ${state}: ${GITHUB_REPOSITORY} (${GITHUB_REF_NAME}) — ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" '{text:$text}')"
+          curl --fail --silent --show-error --max-time 10 -H 'Content-Type: application/json' -d "$payload" "$SLACK_WEBHOOK_URL" || echo "::warning::Slack notification failed; this does not affect the pipeline."
