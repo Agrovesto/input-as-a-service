@@ -1,273 +1,167 @@
-
-name: Staging - Deploy Input API to EC2
+name: Staging - Deploy input-api to shared EC2 with Docker Compose
 
 on:
   push:
     branches: [staging]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: staging-input-api
   cancel-in-progress: false
-
-permissions:
-  contents: read
 
 env:
   AWS_REGION: eu-west-1
   ECR_REPOSITORY: agrovesto-dev-input
   APP_NAME: input-api
+  INSTANCE_TAG_KEY: Name
+  INSTANCE_TAG_VALUE: agrovesto-dev-os-apps
+  NOMAOS_STATE_DIR: /opt/nomaos
   ASPNETCORE_ENVIRONMENT: Staging
-  BLUE_PORT: '5013'
-  GREEN_PORT: '5014'
-
-defaults:
-  run:
-    shell: bash
 
 jobs:
-  release:
-    name: Deploy or roll back Input API
+  resolve-image:
+    name: Resolve immutable image from dev ECR
     runs-on: ubuntu-latest
-    environment: dev
-    timeout-minutes: 30
+    environment: staging
     permissions:
       contents: read
       id-token: write
-
+    outputs:
+      image: ${{ steps.resolve.outputs.image }}
     steps:
-      - name: Checkout staging command
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: .github/scripts
-
-      - name: Determine release action
-        id: mode
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          REQUESTED_ACTION: ${{ vars.STAGING_INPUT_API_ACTION }}
-        run: |
-          set -euo pipefail
-
-          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
-            case "$REQUESTED_ACTION" in
-              ""|deploy)
-                mode=deploy
-                ;;
-              rollback)
-                mode=rollback
-                ;;
-              *)
-                echo "::error::Invalid STAGING_INPUT_API_ACTION. Use deploy or rollback."
-                exit 1
-                ;;
-            esac
-          else
-            mode=deploy
-          fi
-
-          echo "mode=${mode}" >> "$GITHUB_OUTPUT"
-          echo "Release action: ${mode}"
-
-      - name: Validate staging commands
-        run: |
-          set -euo pipefail
-
-          test -f .github/scripts/staging-deploy.sh
-          test -f .github/scripts/staging-ssm-command.sh
-
-          bash -n .github/scripts/staging-deploy.sh
-          bash -n .github/scripts/staging-ssm-command.sh
-
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@8df5847569e6427dd6c4fb1cf565c83acfa8afa7 # v6.0.0
         with:
           role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
-
-      - name: Login to Amazon ECR
-        id: login-ecr
-        if: steps.mode.outputs.mode == 'deploy'
+      - name: Login to dev ECR
+        id: ecr
         uses: aws-actions/amazon-ecr-login@f2e9fc6c2b355c1890b65e6f6f0e2ac3e6e22f78 # v2.1.2
-
-      - name: Resolve immutable ECR image
-        id: image
-        if: steps.mode.outputs.mode == 'deploy'
-        env:
-          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-          SOURCE_TAG: ${{ vars.STAGING_INPUT_API_IMAGE_TAG || 'dev-latest' }}
+      - name: Resolve dev-latest tag to immutable digest
+        id: resolve
+        shell: bash
         run: |
           set -euo pipefail
-
-          image="${REGISTRY}/${ECR_REPOSITORY}"
-
-          if ! digest=$(aws ecr describe-images \
+          digest="$(aws ecr describe-images \
             --repository-name "$ECR_REPOSITORY" \
-            --image-ids "imageTag=${SOURCE_TAG}" \
-            --query 'imageDetails[0].imageDigest' \
-            --output text); then
-            echo "::error::Unable to resolve ECR image tag '${SOURCE_TAG}'."
+            --image-ids imageTag=dev-latest \
+            --query 'imageDetails[0].imageDigest' --output text)"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || {
+            echo "::error::No valid dev-latest digest found in $ECR_REPOSITORY."
             exit 1
-          fi
+          }
+          echo "image=${{ steps.ecr.outputs.registry }}/${ECR_REPOSITORY}@${digest}" >> "$GITHUB_OUTPUT"
 
-          if [[ -z "$digest" || "$digest" == "None" ]]; then
-            echo "::error::ECR image tag '${SOURCE_TAG}' was not found in ${ECR_REPOSITORY}."
-            exit 1
-          fi
-
-          tags=$(aws ecr describe-images \
-            --repository-name "$ECR_REPOSITORY" \
-            --image-ids "imageDigest=${digest}" \
-            --query 'imageDetails[0].imageTags' \
-            --output json)
-
-          immutable_tag=$(jq -r '[.[]? | select(test("^[0-9a-f]{12}$"))] | sort | last // empty' <<< "$tags")
-
-          deploy_tag="${immutable_tag:-$SOURCE_TAG}"
-          deploy_image="${image}@${digest}"
-
-          {
-            echo "image=${deploy_image}"
-            echo "tag=${deploy_tag}"
-            echo "digest=${digest}"
-          } >> "$GITHUB_OUTPUT"
-
-          {
-            echo "## Staging image resolved from ECR"
-            echo ""
-            echo "| Field | Value |"
-            echo "|---|---|"
-            echo "| Source tag | ${SOURCE_TAG} |"
-            echo "| Immutable tag | ${deploy_tag} |"
-            echo "| Image digest | ${digest} |"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Resolve target EC2 instance
+  deploy:
+    name: Deploy immutable image via SSM and Compose blue/green
+    needs: resolve-image
+    runs-on: ubuntu-latest
+    environment: staging
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          sparse-checkout: |
+            deploy/scripts/deploy.sh
+            deploy/scripts/lib.sh
+            deploy/compose/docker-compose.app.yml
+      - name: Validate shared deployment kit
+        run: |
+          set -euo pipefail
+          test -f deploy/scripts/deploy.sh
+          test -f deploy/scripts/lib.sh
+          test -f deploy/compose/docker-compose.app.yml
+          bash -n deploy/scripts/deploy.sh
+          bash -n deploy/scripts/lib.sh
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@8df5847569e6427dd6c4fb1cf565c83acfa8afa7 # v6.0.0
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Resolve the shared staging EC2 instance
         id: instance
+        shell: bash
         run: |
           set -euo pipefail
-
-          ids=$(aws ec2 describe-instances \
-            --filters "Name=tag:Name,Values=agrovesto-dev-os-apps" \
+          ids="$(aws ec2 describe-instances \
+            --filters "Name=tag:$INSTANCE_TAG_KEY,Values=$INSTANCE_TAG_VALUE" \
                       "Name=instance-state-name,Values=running" \
-            --query 'Reservations[].Instances[].InstanceId' \
-            --output text)
-
-          count=$(wc -w <<< "$ids")
-
-          if [[ "$count" -ne 1 ]]; then
-            echo "::error::Expected one running EC2 instance tagged agrovesto-dev-os-apps; found ${count}."
+            --query 'Reservations[].Instances[].InstanceId' --output text)"
+          count="$(wc -w <<< "$ids" | tr -d ' ')"
+          [[ "$count" == "1" ]] || {
+            echo "::error::Expected exactly one running shared staging EC2 instance; found $count ($ids)."
             exit 1
-          fi
-
-          echo "id=${ids}" >> "$GITHUB_OUTPUT"
-
-      - name: Deploy or roll back through SSM
-        id: ssm
+          }
+          echo "id=$ids" >> "$GITHUB_OUTPUT"
+      - name: Run Compose blue/green deployment on EC2
         env:
+          IMAGE: ${{ needs.resolve-image.outputs.image }}
           INSTANCE_ID: ${{ steps.instance.outputs.id }}
-          DEPLOY_MODE: ${{ steps.mode.outputs.mode }}
-          DEPLOY_IMAGE: ${{ steps.image.outputs.image }}
-          DEPLOY_TAG: ${{ steps.image.outputs.tag }}
-          COMMIT_SHA: ${{ steps.image.outputs.tag || github.sha }}
-        run: |
-          bash .github/scripts/staging-ssm-command.sh
-
-      - name: External staging health check
-        id: external-health
-        if: vars.HEALTH_URL != ''
-        env:
-          HEALTH_URL: ${{ vars.HEALTH_URL }}
+        shell: bash
         run: |
           set -euo pipefail
-
-          for _ in $(seq 1 30); do
-            if curl --fail --silent --show-error --max-time 5 "$HEALTH_URL" >/dev/null; then
-              echo "External health check passed: ${HEALTH_URL}"
-              exit 0
-            fi
-
-            sleep 5
+          tar_b64="$(tar -C deploy -czf - scripts/deploy.sh scripts/lib.sh compose/docker-compose.app.yml | base64 -w0)"
+          script="$(cat <<EOF
+          set -Eeuo pipefail
+          umask 077
+          deploy_dir="$(mktemp -d /tmp/input-api-deploy.XXXXXX)"
+          trap 'rm -rf "$deploy_dir"' EXIT
+          echo '$tar_b64' | base64 -d | tar -C "$deploy_dir" -xzf -
+          cd "$deploy_dir"
+          chmod +x scripts/*.sh
+          registry="${IMAGE%%/*}"
+          aws ecr get-login-password --region '$AWS_REGION' | docker login --username AWS --password-stdin "$registry"
+          APP_NAME='input-api' \
+          NOMAOS_STATE_DIR='/opt/nomaos' \
+          ASPNETCORE_ENVIRONMENT='Staging' \
+          AWS_REGION='$AWS_REGION' \
+            bash scripts/deploy.sh --app 'input-api' --image '$IMAGE' --commit '$GITHUB_SHA' --timeout 180
+          EOF
+          )"
+          params="$(jq -n --arg s "$script" '{commands:[$s]}')"
+          command_id="$(aws ssm send-command \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name AWS-RunShellScript \
+            --comment "input-api staging Compose deploy $GITHUB_SHA" \
+            --timeout-seconds 1800 \
+            --parameters "$params" \
+            --query 'Command.CommandId' --output text)"
+          echo "SSM command: $command_id"
+          status=Pending
+          for _ in $(seq 1 180); do
+            status="$(aws ssm get-command-invocation --command-id "$command_id" --instance-id "$INSTANCE_ID" --query Status --output text 2>/dev/null || echo Pending)"
+            case "$status" in Pending|InProgress|Delayed) sleep 5 ;; *) break ;; esac
           done
-
-          echo "::error::External health check failed: ${HEALTH_URL}"
-          exit 1
-
-      - name: Automatically roll back after failed external check
-        id: automatic-rollback
-        if: >-
-          ${{
-            failure() &&
-            steps.mode.outputs.mode == 'deploy' &&
-            steps.ssm.outcome == 'success' &&
-            steps.external-health.outcome == 'failure'
-          }}
-        env:
-          INSTANCE_ID: ${{ steps.instance.outputs.id }}
-          DEPLOY_MODE: rollback
-          DEPLOY_IMAGE: ''
-          DEPLOY_TAG: ${{ steps.image.outputs.tag }}
-          COMMIT_SHA: ${{ github.sha }}
-          SSM_COMMENT: auto-rollback-input-api-after-health-failure
-        run: |
-          set -euo pipefail
-
-          echo "External post-cutover validation failed."
-          echo "Switching back to the previous healthy slot through SSM."
-
-          bash .github/scripts/staging-ssm-command.sh
-
-          {
-            echo "## Automatic staging rollback"
-            echo ""
-            echo "The external post-cutover health check failed."
-            echo "Traffic was rolled back to the previous healthy slot."
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Release summary
-        if: always()
-        env:
-          DEPLOY_MODE: ${{ steps.mode.outputs.mode }}
-          DEPLOY_IMAGE: ${{ steps.image.outputs.image }}
-          DEPLOY_TAG: ${{ steps.image.outputs.tag }}
-          INSTANCE_ID: ${{ steps.instance.outputs.id }}
-          ROLLBACK_OUTCOME: ${{ steps.automatic-rollback.outcome }}
-        run: |
-          {
-            echo "## Input API staging ${DEPLOY_MODE:-release}"
-            echo ""
-            echo "| Item | Value |"
-            echo "|---|---|"
-            echo "| App | ${APP_NAME} |"
-            echo "| Blue/green ports | ${BLUE_PORT} / ${GREEN_PORT} |"
-            echo "| EC2 instance | ${INSTANCE_ID:-not-resolved} |"
-            echo "| Image | ${DEPLOY_IMAGE:-previous healthy slot} |"
-            echo "| ECR tag | ${DEPLOY_TAG:-not-applicable} |"
-            echo "| Automatic rollback | ${ROLLBACK_OUTCOME:-not-triggered} |"
-          } >> "$GITHUB_STEP_SUMMARY"
+          aws ssm get-command-invocation --command-id "$command_id" --instance-id "$INSTANCE_ID" \
+            --query '[StandardOutputContent,StandardErrorContent]' --output text || true
+          [[ "$status" == Success ]] || {
+            echo "::error::input-api staging deployment ended with status $status."
+            exit 1
+          }
 
   notify-slack-staging:
-    name: Optional staging Slack notification
+    name: Optional staging deployment Slack alert
     if: always()
-    needs: [release]
+    needs: [resolve-image, deploy]
     runs-on: ubuntu-latest
     environment: staging
     env:
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
     steps:
-      - name: Notify the dev channel when configured
+      - name: Notify dev channel when configured
         if: env.SLACK_WEBHOOK_URL != ''
         env:
-          PIPELINE_NEEDS: ${{ toJSON(needs) }}
+          NEEDS: ${{ toJSON(needs) }}
         continue-on-error: true
         shell: bash
         run: |
           set -euo pipefail
-          if jq -e 'to_entries | any(.value.result == "failure" or .value.result == "cancelled")' <<< "$PIPELINE_NEEDS" >/dev/null; then
-            state="FAILED"
-          else
-            state="SUCCEEDED"
-          fi
-          payload="$(jq -n --arg text "STAGING deployment ${state}: ${GITHUB_REPOSITORY} (${GITHUB_SHA::12}) — ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" '{text:$text}')"
-          curl --fail --silent --show-error --max-time 10 -H 'Content-Type: application/json' -d "$payload" "$SLACK_WEBHOOK_URL" || echo "::warning::Slack notification failed; this does not affect the deployment."
+          if jq -e 'to_entries | any(.value.result == "failure" or .value.result == "cancelled")' <<< "$NEEDS" >/dev/null; then state=FAILED; else state=SUCCEEDED; fi
+          payload="$(jq -n --arg text "STAGING deployment $state: $GITHUB_REPOSITORY (input-api, $GITHUB_SHA) — $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" '{text:$text}')"
+          curl --fail --silent --show-error --max-time 10 -H 'Content-Type: application/json' -d "$payload" "$SLACK_WEBHOOK_URL" || echo "::warning::Slack notification failed; it does not affect deployment."
