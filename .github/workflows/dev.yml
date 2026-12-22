@@ -586,7 +586,6 @@ jobs:
           severity: "HIGH,CRITICAL"
 
       - name: Publish scan-gated image to dev ECR
-        if: steps.aws_role.outputs.configured == 'true'
         shell: bash
         run: |
           set -euo pipefail
