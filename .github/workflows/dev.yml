@@ -193,7 +193,6 @@ jobs:
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
       - uses: actions/setup-java@v4
-        if: github.event_name != 'pull_request'
         with:
           distribution: zulu
           java-version: '17'
@@ -210,14 +209,12 @@ jobs:
           echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
 
       - name: Install SonarScanner
-        if: github.event_name != 'pull_request'
         run: dotnet tool install --global dotnet-sonarscanner
 
       - name: Restore dependencies
         run: dotnet restore "$SOLUTION_PATH"
 
       - name: Validate SonarQube configuration
-        if: github.event_name != 'pull_request'
         run: |
           set -euo pipefail
 
@@ -228,8 +225,10 @@ jobs:
           echo "SonarQube host: ${SONAR_HOST_URL}"
           echo "SonarQube project configured."
 
+      # The installed SonarQube Community Build does not decorate PRs. Run the PR merge
+      # commit through the configured main-branch project so the same quality gate is
+      # evaluated before merge rather than deferred until after the commit reaches dev.
       - name: SonarQube begin
-        if: github.event_name != 'pull_request'
         run: |
           set -euo pipefail
 
@@ -278,13 +277,12 @@ jobs:
           retention-days: 7
 
       - name: SonarQube end
-        if: always() && github.event_name != 'pull_request' && steps.tests.outcome != 'skipped'
+        if: always() && steps.tests.outcome != 'skipped'
         run: |
           dotnet sonarscanner end \
             /d:sonar.token="${SONAR_TOKEN}"
 
       - name: Check Sonar Quality Gate
-        if: github.event_name != 'pull_request'
         id: check_quality_gate
         uses: sonarsource/sonarqube-quality-gate-action@cf038b0e0cdecfa9e56c198bbb7d21d751d62c3b # v1.2.0
         timeout-minutes: 5
@@ -294,7 +292,7 @@ jobs:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
       - name: Explain SonarQube quality gate conditions
-        if: always() && github.event_name != 'pull_request' && steps.tests.outcome == 'success'
+        if: always() && steps.tests.outcome == 'success'
         env:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
