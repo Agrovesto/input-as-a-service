@@ -215,6 +215,7 @@ jobs:
         run: dotnet restore "$SOLUTION_PATH"
 
       - name: Validate SonarQube configuration
+        if: github.ref == 'refs/heads/dev' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         run: |
           set -euo pipefail
 
@@ -229,6 +230,8 @@ jobs:
       # commit through the configured main-branch project so the same quality gate is
       # evaluated before merge rather than deferred until after the commit reaches dev.
       - name: SonarQube begin
+        id: sonar_begin
+        if: github.ref == 'refs/heads/dev' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         run: |
           set -euo pipefail
 
@@ -279,12 +282,13 @@ jobs:
           retention-days: 7
 
       - name: SonarQube end
-        if: always() && steps.tests.outcome != 'skipped'
+        if: ${{ always() && steps.sonar_begin.outcome == 'success' }}
         run: |
           dotnet sonarscanner end \
             /d:sonar.token="${SONAR_TOKEN}"
 
       - name: Check Sonar Quality Gate
+        if: ${{ always() && steps.sonar_begin.outcome == 'success' }}
         id: check_quality_gate
         uses: sonarsource/sonarqube-quality-gate-action@cf038b0e0cdecfa9e56c198bbb7d21d751d62c3b # v1.2.0
         timeout-minutes: 5
@@ -294,7 +298,7 @@ jobs:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
       - name: Explain SonarQube quality gate conditions
-        if: always() && steps.tests.outcome == 'success'
+        if: ${{ always() && steps.tests.outcome == 'success' && steps.sonar_begin.outcome == 'success' }}
         env:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
@@ -384,6 +388,16 @@ jobs:
           else
             echo 'New-code issue details were not available from /api/issues/search (possibly missing Browse permission); the quality-gate step above remains authoritative.' >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      - name: Explain SonarQube Community Build PR limitation
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          {
+            echo "## SonarQube"
+            echo "SonarQube Community Build does not support branch or pull-request analysis."
+            echo "Build, tests, coverage and security gates ran for this PR. The SonarQube quality gate runs on the dev push after merge and must pass before promotion."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publish test results
         if: always() && steps.tests.outcome != 'skipped'
