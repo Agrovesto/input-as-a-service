@@ -855,18 +855,14 @@ for attempt in $(seq 1 "$EDGE_RETRIES"); do
 done
 
 if [[ "$EDGE_OK" != true ]]; then
-  warn "post-flip edge /health check failed"
-  warn "This check is NON-FATAL."
-  warn "Direct candidate URL:"
-  warn "http://${TARGET_CONTAINER}:${TARGET_PORT}${CONTAINER_HEALTH_PATH}"
-  warn "Candidate host URL:"
-  warn "$HOST_HEALTH_URL"
+  warn "post-flip edge healthcheck failed"
+  warn "Direct candidate URL: http://${TARGET_CONTAINER}:${TARGET_PORT}${CONTAINER_HEALTH_PATH}"
+  warn "Candidate host URL: $HOST_HEALTH_URL"
   warn "Candidate logs:"
-
-  docker logs \
-    --tail 100 \
-    "$TARGET_CONTAINER" 2>&1 |
+  docker logs --tail 100 "$TARGET_CONTAINER" 2>&1 |
     sed 's/^/    /' >&2 || true
+  # Keep cleanup_on_failure active: it restores the previous upstream and active-slot state.
+  die "post-flip edge healthcheck failed; previous upstream will be restored"
 fi
 
 # ─────────────────────────────────────────────────────────────────────────────
