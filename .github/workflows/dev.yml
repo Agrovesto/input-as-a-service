@@ -239,15 +239,21 @@ jobs:
 
           echo "Using SonarQube project version: ${VERSION}"
 
-          dotnet sonarscanner begin \
-            /k:"${SONAR_PROJECT}" \
-            /v:"${VERSION}" \
-            /d:sonar.host.url="${SONAR_HOST_URL}" \
-            /d:sonar.token="${SONAR_TOKEN}" \
-            /d:sonar.cs.vscoveragexml.reportsPaths="${GITHUB_WORKSPACE}/coverage/coverage.xml" \
-            /d:sonar.cs.vstest.reportsPaths="${GITHUB_WORKSPACE}/coverage/**/*.trx" \
-            /d:sonar.exclusions="**/bin/**,**/obj/**,**/Migrations/**,**/*.md,**/wwwroot/**" \
-            /d:sonar.coverage.exclusions="**/*Tests/**,**/Program.cs,**/Startup.cs"
+          sonar_args=(
+            "/k:${SONAR_PROJECT}"
+            "/v:${VERSION}"
+            "/d:sonar.host.url=${SONAR_HOST_URL}"
+            "/d:sonar.token=${SONAR_TOKEN}"
+            "/d:sonar.cs.vscoveragexml.reportsPaths=${GITHUB_WORKSPACE}/coverage/coverage.xml"
+            "/d:sonar.cs.vstest.reportsPaths=${GITHUB_WORKSPACE}/coverage/**/*.trx"
+            "/d:sonar.exclusions=**/bin/**,**/obj/**,**/Migrations/**,**/*.md,**/wwwroot/**"
+            "/d:sonar.coverage.exclusions=**/*Tests/**,**/Program.cs,**/Startup.cs"
+          )
+          if [[ -n "${GITHUB_BASE_REF:-}" ]]; then
+            echo "Using PR target branch as SonarQube new-code reference: ${GITHUB_BASE_REF}"
+            sonar_args+=("/d:sonar.newCode.referenceBranch=${GITHUB_BASE_REF}")
+          fi
+          dotnet sonarscanner begin "${sonar_args[@]}"
 
       - name: Build solution for SonarQube analysis
         run: |
