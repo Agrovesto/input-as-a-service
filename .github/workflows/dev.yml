@@ -609,6 +609,7 @@ jobs:
     if: always()
     needs: [secret-and-fs-scan, iac-scan, dependency-check, sonarqube-sast, validate-image, build-and-push]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     environment: dev
     env:
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
